@@ -20,8 +20,8 @@ def _find_font_file(candidates: list[str]) -> str | None:
 FONT_REGULAR_FILE = _find_font_file(["segoeui.ttf", "arial.ttf"])
 FONT_BOLD_FILE = _find_font_file(["segoeuib.ttf", "arialbd.ttf"])
 FONT_KHMER_FILE = _find_font_file([
-    "KhmerOSsiemreap.ttf",
-    "KhmerOSbattambang.ttf",
+    ".\KhmerOSsiemreap.ttf",
+    ".\KhmerOSbattambang.ttf",
     "KhmerUI.ttf",
 ])
 FONT_ARCHIVE = pymupdf.Archive(WINDOWS_FONTS_DIR) if os.path.isdir(WINDOWS_FONTS_DIR) else None
