@@ -35,7 +35,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # --- YOUR TELEGRAM BOT TOKEN ---
-BOT_TOKEN = "8406223878:AAFTKHFRKn37G6bOZvK3UsUARu-FuiADndU"
+BOT_TOKEN = os.environ["BOT_TOKEN"]
 
 EXCEL_EXTENSIONS = (".xls", ".xlsx", ".xlsm")
 
