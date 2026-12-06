@@ -12,4 +12,4 @@ cmds = [
 
 [start]
 # ផ្លាស់ប្តូរ main.py ទៅជាឈ្មោះ File ចាប់ផ្តើម Bot របស់លោកមេធី (ឧទាហរណ៍៖ bot.py ឬ tax_merger_bot.py)
-cmd = "python main.py"
+cmd = "python tax_merger_bot.py"
