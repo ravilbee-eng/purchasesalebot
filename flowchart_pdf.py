@@ -2,41 +2,61 @@ import html as html_lib
 import os
 from datetime import datetime
 from io import BytesIO
+from pathlib import Path
 import pandas as pd
 import pymupdf
 
 # --- FONT HELPERS ---
 
+BASE_DIR = Path(__file__).resolve().parent
+LOCAL_FONTS_DIR = str(BASE_DIR / "fonts")
 WINDOWS_FONTS_DIR = r"C:\Windows\Fonts"
+LINUX_FONTS_DIR = "/usr/share/fonts/truetype/custom"
+
+FONT_SEARCH_DIRS = [
+    d for d in (LOCAL_FONTS_DIR, LINUX_FONTS_DIR, WINDOWS_FONTS_DIR) if os.path.isdir(d)
+]
+
+def _find_font_file(candidates: list[str]) -> tuple[str | None, str | None]:
+    """Returns (directory, exact_filename) using case-insensitive matching for Linux compatibility."""
+    for folder in FONT_SEARCH_DIRS:
+        try:
+            existing = {f.lower(): f for f in os.listdir(folder)}
+        except OSError:
+            continue
+        for candidate in candidates:
+            if candidate.lower() in existing:
+                return folder, existing[candidate.lower()]
+    return None, None
 
 
-def _find_font_file(candidates: list[str]) -> str | None:
-    for filename in candidates:
-        if os.path.exists(os.path.join(WINDOWS_FONTS_DIR, filename)):
-            return filename
-    return None
-
-
-FONT_REGULAR_FILE = _find_font_file(["segoeui.ttf", "arial.ttf"])
-FONT_BOLD_FILE = _find_font_file(["segoeuib.ttf", "arialbd.ttf"])
-FONT_KHMER_FILE = _find_font_file([
-    ".\KhmerOSsiemreap.ttf",
-    ".\KhmerOSbattambang.ttf",
+_reg_dir, FONT_REGULAR_FILE = _find_font_file(["segoeui.ttf", "arial.ttf", "DejaVuSans.ttf"])
+_bold_dir, FONT_BOLD_FILE = _find_font_file(["segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"])
+_khmer_dir, FONT_KHMER_FILE = _find_font_file([
+    "KhmerOSSiemreap.ttf",
+    "KhmerOSsiemreap.ttf",
+    "Khmer OS Siemreap.ttf",
+    "KhmerOSbattambang.ttf",
     "KhmerUI.ttf",
 ])
-FONT_ARCHIVE = pymupdf.Archive(WINDOWS_FONTS_DIR) if os.path.isdir(WINDOWS_FONTS_DIR) else None
 
+# Build a PyMuPDF Archive pointing to the directory containing Khmer OS Siemreap (or primary fonts)
+_primary_font_dir = _khmer_dir or _reg_dir or (FONT_SEARCH_DIRS[0] if FONT_SEARCH_DIRS else None)
+FONT_ARCHIVE = pymupdf.Archive(_primary_font_dir) if _primary_font_dir else None
 
 def _build_font_css() -> str:
     rules = []
-    if FONT_REGULAR_FILE:
-        rules.append(f'@font-face {{ font-family: "UIReg"; src: url("{FONT_REGULAR_FILE}"); }}')
-    if FONT_BOLD_FILE:
-        rules.append(f'@font-face {{ font-family: "UIBold"; src: url("{FONT_BOLD_FILE}"); }}')
-    if FONT_KHMER_FILE:
-        rules.append(f'@font-face {{ font-family: "KhmerOS"; src: url("{FONT_KHMER_FILE}"); }}')
+    # If regular/bold fonts are in a different directory than _primary_font_dir, load them via file:// URI
+    if FONT_REGULAR_FILE and _reg_dir:
+        src = FONT_REGULAR_FILE if _reg_dir == _primary_font_dir else Path(_reg_dir, FONT_REGULAR_FILE).as_uri()
+        rules.append(f'@font-face {{ font-family: "UIReg"; src: url("{src}"); }}')
+    if FONT_BOLD_FILE and _bold_dir:
+        src = FONT_BOLD_FILE if _bold_dir == _primary_font_dir else Path(_bold_dir, FONT_BOLD_FILE).as_uri()
+        rules.append(f'@font-face {{ font-family: "UIBold"; src: url("{src}"); }}')
+    if FONT_KHMER_FILE and _khmer_dir:
+        src = FONT_KHMER_FILE if _khmer_dir == _primary_font_dir else Path(_khmer_dir, FONT_KHMER_FILE).as_uri()
+        rules.append(f'@font-face {{ font-family: "KhmerOS"; src: url("{src}"); }}')
     return "\n".join(rules)
-
 
 BASE_FONT_CSS = _build_font_css()
 
