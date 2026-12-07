@@ -4,6 +4,7 @@ import shutil
 import zipfile
 import tempfile
 import logging
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import pandas as pd
 import openpyxl
@@ -28,7 +29,9 @@ from telegram.ext import (
     filters,
 )
 
-# Enable logging
+# Enable logging in Local UTC+7 (+07:00)
+LOCAL_TZ = timezone(timedelta(hours=7))
+logging.Formatter.converter = lambda *args: datetime.now(LOCAL_TZ).timetuple()
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
 )

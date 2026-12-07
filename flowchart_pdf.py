@@ -4,7 +4,7 @@ import os
 import re
 import shutil
 import subprocess
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 import pandas as pd
@@ -740,20 +740,19 @@ def _rgb(hex_color: str) -> tuple[float, float, float]:
     return tuple(int(h[i: i + 2], 16) / 255.0 for i in (0, 2, 4))
 
 
+LOCAL_TZ = timezone(timedelta(hours=7))
+
+
 class _FontRegistry:
 
     def __init__(self, page: pymupdf.Page):
         self.page = page
-        self.reg_name = "UIReg" if FONT_REGULAR_FILE else "sans-serif"
-        self.bold_name = "UIBold" if (FONT_BOLD_FILE or FONT_REGULAR_FILE) else self.reg_name
-        self.khmer_name = "KhmerOS" if FONT_KHMER_FILE else self.reg_name
+        self.khmer_name = "KhmerOS" if FONT_KHMER_FILE else ("UIReg" if FONT_REGULAR_FILE else "sans-serif")
+        self.reg_name = self.khmer_name
+        self.bold_name = self.khmer_name
 
     def pick(self, text: str, bold: bool=False) -> str:
-        # Use KhmerOS for the full string whenever Khmer script is present so punctuation,
-        # digits, and English words inside Khmer lines stay consistent with Khmer OS Siemreap.
-        if _has_khmer(text) and FONT_KHMER_FILE:
-            return self.khmer_name
-        return self.bold_name if bold else self.reg_name
+        return self.khmer_name
 
 
 def _format_html_text(text: str, fontfamily: str) -> str:
@@ -1258,7 +1257,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     buf_label_n = len(buffers)
     cus_label_n = len(sal["top5"]) if sal["top5"] else cus_top_n
 
-    gen_date = datetime.now().strftime("%Y-%m-%d %H:%M")
+    gen_date = datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M")
     if has_buffers:
         if sup_label_n == buf_label_n:
             top_badge = f"TOP {sup_label_n} SUPPLIERS/BUFFERS | TOP {cus_label_n} CUSTOMERS"
@@ -1598,8 +1597,8 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
 
         tbl_html = (
             f"<style>{BASE_FONT_CSS}</style>"
-            f'<div style="font-family:\'{fonts.reg_name}\',sans-serif;font-size:7pt;margin:0;padding:0;">'
-            f'<div style="font-family:\'{fonts.bold_name}\',sans-serif;font-weight:bold;font-size:7pt;'
+            f'<div style="font-family:\'{fonts.reg_name}\',\'UIReg\',sans-serif;font-size:6.8pt;margin:0;padding:0;">'
+            f'<div style="font-family:\'{fonts.bold_name}\',\'UIBold\',sans-serif;font-weight:bold;font-size:6.8pt;'
             f'color:#475569;margin-bottom:4px;letter-spacing:0.3px;">ANNUAL SUMMARY BY YEAR</div>'
             f'<table style="width:100%;border-collapse:collapse;font-size:{tbl_font};">'
             f'<thead><tr style="color:#64748B;font-weight:bold;">{hdr_cols}</tr></thead>'
@@ -1648,10 +1647,10 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
 
     vat_html = (
         f"<style>{BASE_FONT_CSS}</style>"
-        f'<div style="font-family:\'{fonts.reg_name}\',sans-serif;font-size:6.5pt;margin:0;padding:0;">'
-        f'<div style="font-family:\'{fonts.bold_name}\',sans-serif;font-weight:bold;font-size:6.8pt;'
+        f'<div style="font-family:\'{fonts.reg_name}\',\'UIReg\',sans-serif;font-size:6.3pt;margin:0;padding:0;">'
+        f'<div style="font-family:\'{fonts.bold_name}\',\'UIBold\',sans-serif;font-weight:bold;font-size:6.6pt;'
         f'color:#475569;margin-bottom:3px;letter-spacing:0.3px;">VAT SUMMARY (OUTPUT vs INPUT)</div>'
-        f'<table style="width:100%;border-collapse:collapse;font-size:6.4pt;">'
+        f'<table style="width:100%;border-collapse:collapse;font-size:6.2pt;">'
         f'<tbody>{vat_rows_html}</tbody>'
         f'</table></div>'
     )
