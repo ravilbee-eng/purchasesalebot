@@ -1,68 +1,329 @@
 import html as html_lib
+import logging
 import os
+import re
+import shutil
+import subprocess
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 import pandas as pd
 import pymupdf
 
+logger = logging.getLogger(__name__)
+
 # --- FONT HELPERS ---
 
 BASE_DIR = Path(__file__).resolve().parent
-LOCAL_FONTS_DIR = str(BASE_DIR / "fonts")
-WINDOWS_FONTS_DIR = r"C:\Windows\Fonts"
-LINUX_FONTS_DIR = "/usr/share/fonts/truetype/custom"
+LOCAL_FONTS_DIR = BASE_DIR / "fonts"
+LINUX_CUSTOM_FONTS_DIR = Path("/usr/share/fonts/truetype/custom")
 
-FONT_SEARCH_DIRS = [
-    d for d in (LOCAL_FONTS_DIR, LINUX_FONTS_DIR, WINDOWS_FONTS_DIR) if os.path.isdir(d)
-]
+_FONT_EXTENSIONS = {".ttf", ".otf"}
+_KHMER_RUN_RE = re.compile(
+    r"([\u1780-\u17ff\u19e0-\u19ff]+(?:[\s\u200b-\u200d]+[\u1780-\u17ff\u19e0-\u19ff]+)*[\u200b-\u200d]*)"
+)
 
-def _find_font_file(candidates: list[str]) -> tuple[str | None, str | None]:
-    """Returns (directory, exact_filename) using case-insensitive matching for Linux compatibility."""
-    for folder in FONT_SEARCH_DIRS:
+
+def _get_font_search_dirs() -> list[Path]:
+    candidates: list[Path] = [
+        LOCAL_FONTS_DIR,
+        LINUX_CUSTOM_FONTS_DIR,
+        Path("/usr/share/fonts"),
+        Path("/usr/local/share/fonts"),
+        Path.home() / ".local" / "share" / "fonts",
+        Path.home() / ".fonts",
+        Path("/nix/var/nix/profiles/default/share/fonts"),
+        Path.home() / ".nix-profile" / "share" / "fonts",
+        Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts",
+    ]
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if local_appdata:
+        candidates.append(Path(local_appdata) / "Microsoft" / "Windows" / "Fonts")
+
+    seen: set[Path] = set()
+    existing: list[Path] = []
+    for folder in candidates:
         try:
-            existing = {f.lower(): f for f in os.listdir(folder)}
+            resolved = folder.resolve()
         except OSError:
+            resolved = folder
+        if resolved not in seen and folder.is_dir():
+            seen.add(resolved)
+            existing.append(folder)
+    return existing
+
+
+FONT_SEARCH_DIRS = _get_font_search_dirs()
+
+
+def _index_font_files(search_dirs: list[Path]) -> tuple[dict[str, Path], dict[str, Path]]:
+    """Indexes .ttf/.otf font files across search directories (first-seen wins)."""
+    exact_map: dict[str, Path] = {}
+    norm_map: dict[str, Path] = {}
+    for folder in search_dirs:
+        for root, _, files in os.walk(folder, followlinks=True):
+            for fname in sorted(files):
+                ext = Path(fname).suffix.lower()
+                if ext not in _FONT_EXTENSIONS:
+                    continue
+                fpath = Path(root, fname)
+                low = fname.lower()
+                if low not in exact_map:
+                    exact_map[low] = fpath
+                norm_key = re.sub(r"[^a-z0-9]", "", Path(fname).stem.lower())
+                if norm_key and norm_key not in norm_map:
+                    norm_map[norm_key] = fpath
+    return exact_map, norm_map
+
+
+_FONT_EXACT_MAP, _FONT_NORM_MAP = _index_font_files(FONT_SEARCH_DIRS)
+
+
+def _load_valid_font(path: Path) -> tuple[bytes, pymupdf.Font] | None:
+    try:
+        data = path.read_bytes()
+        font = pymupdf.Font(fontbuffer=data)
+        return data, font
+    except Exception:
+        return None
+
+
+def _fc_match_font(patterns: list[str], validator) -> Path | None:
+    """Queries fontconfig (`fc-match`) as a Linux/Nix fallback and validates glyphs."""
+    fc_match = shutil.which("fc-match")
+    if not fc_match:
+        return None
+    for pattern in patterns:
+        try:
+            res = subprocess.run(
+                [fc_match, "-f", "%{file}\n", pattern],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            fpath_str = res.stdout.strip().splitlines()[0].strip() if res.stdout.strip() else ""
+            if not fpath_str:
+                continue
+            fpath = Path(fpath_str)
+            if fpath.suffix.lower() not in _FONT_EXTENSIONS or not fpath.is_file():
+                continue
+            loaded = _load_valid_font(fpath)
+            if loaded and validator(loaded[1]):
+                return fpath
+        except Exception:
             continue
-        for candidate in candidates:
-            if candidate.lower() in existing:
-                return folder, existing[candidate.lower()]
-    return None, None
+    return None
 
 
-_reg_dir, FONT_REGULAR_FILE = _find_font_file(["segoeui.ttf", "arial.ttf", "DejaVuSans.ttf"])
-_bold_dir, FONT_BOLD_FILE = _find_font_file(["segoeuib.ttf", "arialbd.ttf", "DejaVuSans-Bold.ttf"])
-_khmer_dir, FONT_KHMER_FILE = _find_font_file([
+def _find_font_path(
+    candidates: list[str],
+    fc_patterns: list[str] | None = None,
+    validator=None,
+) -> Path | None:
+    for candidate in candidates:
+        cand_path = _FONT_EXACT_MAP.get(candidate.lower())
+        if cand_path is None:
+            norm_key = re.sub(r"[^a-z0-9]", "", Path(candidate).stem.lower())
+            cand_path = _FONT_NORM_MAP.get(norm_key)
+        if cand_path is not None:
+            loaded = _load_valid_font(cand_path)
+            if loaded and (validator is None or validator(loaded[1])):
+                return cand_path
+    if fc_patterns and validator is not None:
+        return _fc_match_font(fc_patterns, validator)
+    return None
+
+
+def _has_latin_glyphs(font: pymupdf.Font) -> bool:
+    return font.has_glyph(ord("A")) != 0 and font.has_glyph(ord("0")) != 0
+
+
+def _has_khmer_glyphs(font: pymupdf.Font) -> bool:
+    return font.has_glyph(0x1780) != 0 and font.has_glyph(0x17D2) != 0
+
+
+_REG_CANDIDATES = [
+    "segoeui.ttf",
+    "arial.ttf",
+    "LiberationSans-Regular.ttf",
+    "DejaVuSans.ttf",
+    "NotoSans-Regular.ttf",
+    "FreeSans.ttf",
+    "Ubuntu-R.ttf",
+    "Roboto-Regular.ttf",
+    "Carlito-Regular.ttf",
+]
+_BOLD_CANDIDATES = [
+    "segoeuib.ttf",
+    "arialbd.ttf",
+    "LiberationSans-Bold.ttf",
+    "DejaVuSans-Bold.ttf",
+    "NotoSans-Bold.ttf",
+    "FreeSansBold.ttf",
+    "Ubuntu-B.ttf",
+    "Roboto-Bold.ttf",
+    "Carlito-Bold.ttf",
+]
+_KHMER_CANDIDATES = [
     "KhmerOSSiemreap.ttf",
     "KhmerOSsiemreap.ttf",
     "Khmer OS Siemreap.ttf",
     "KhmerOSbattambang.ttf",
+    "Khmer OS Battambang.ttf",
+    "KhmerOS.ttf",
+    "Khmer OS.ttf",
     "KhmerUI.ttf",
-])
+    "NotoSansKhmer-Regular.ttf",
+    "NotoSerifKhmer-Regular.ttf",
+]
 
-# Build a PyMuPDF Archive pointing to the directory containing Khmer OS Siemreap (or primary fonts)
-_primary_font_dir = _khmer_dir or _reg_dir or (FONT_SEARCH_DIRS[0] if FONT_SEARCH_DIRS else None)
-FONT_ARCHIVE = pymupdf.Archive(_primary_font_dir) if _primary_font_dir else None
+FONT_REGULAR_PATH = _find_font_path(
+    _REG_CANDIDATES,
+    fc_patterns=[
+        "Liberation Sans:style=Regular",
+        "DejaVu Sans:style=Book",
+        "Noto Sans:style=Regular",
+        "sans-serif:style=Regular",
+    ],
+    validator=_has_latin_glyphs,
+)
+FONT_BOLD_PATH = _find_font_path(
+    _BOLD_CANDIDATES,
+    fc_patterns=[
+        "Liberation Sans:style=Bold",
+        "DejaVu Sans:style=Bold",
+        "Noto Sans:style=Bold",
+        "sans-serif:style=Bold",
+    ],
+    validator=_has_latin_glyphs,
+)
+FONT_KHMER_PATH = _find_font_path(
+    _KHMER_CANDIDATES,
+    fc_patterns=[
+        "Khmer OS Siemreap",
+        "Khmer OS Battambang",
+        "Noto Sans Khmer",
+        "Khmer OS",
+    ],
+    validator=_has_khmer_glyphs,
+)
 
-def _build_font_css() -> str:
-    rules = []
-    # If regular/bold fonts are in a different directory than _primary_font_dir, load them via file:// URI
-    if FONT_REGULAR_FILE and _reg_dir:
-        src = FONT_REGULAR_FILE if _reg_dir == _primary_font_dir else Path(_reg_dir, FONT_REGULAR_FILE).as_uri()
-        rules.append(f'@font-face {{ font-family: "UIReg"; src: url("{src}"); }}')
-    if FONT_BOLD_FILE and _bold_dir:
-        src = FONT_BOLD_FILE if _bold_dir == _primary_font_dir else Path(_bold_dir, FONT_BOLD_FILE).as_uri()
-        rules.append(f'@font-face {{ font-family: "UIBold"; src: url("{src}"); }}')
-    if FONT_KHMER_FILE and _khmer_dir:
-        src = FONT_KHMER_FILE if _khmer_dir == _primary_font_dir else Path(_khmer_dir, FONT_KHMER_FILE).as_uri()
-        rules.append(f'@font-face {{ font-family: "KhmerOS"; src: url("{src}"); }}')
-    return "\n".join(rules)
+FONT_REGULAR_FILE = FONT_REGULAR_PATH.name if FONT_REGULAR_PATH else None
+FONT_BOLD_FILE = FONT_BOLD_PATH.name if FONT_BOLD_PATH else None
+FONT_KHMER_FILE = FONT_KHMER_PATH.name if FONT_KHMER_PATH else None
 
-BASE_FONT_CSS = _build_font_css()
+
+def _build_font_archive_and_css() -> tuple[pymupdf.Archive | None, str, set[str]]:
+    """
+    Bundles all resolved and local ./fonts/ fonts into a single in-memory
+    pymupdf.Archive so @font-face rules never rely on file:// URIs or OS font paths.
+    """
+    archive = pymupdf.Archive()
+    added_by_path: dict[Path, str] = {}
+    used_entries: set[str] = set()
+    rules: list[str] = []
+    khmer_family_names: set[str] = {"KhmerOS"}
+
+    def _add_to_archive(fpath: Path | None, preferred_key: str | None = None) -> tuple[str | None, pymupdf.Font | None]:
+        if fpath is None:
+            return None, None
+        try:
+            resolved = fpath.resolve()
+        except OSError:
+            resolved = fpath
+        loaded = _load_valid_font(fpath)
+        if not loaded:
+            return None, None
+        data, font = loaded
+        if resolved in added_by_path:
+            return added_by_path[resolved], font
+
+        ext = fpath.suffix.lower()
+        if preferred_key:
+            key = preferred_key
+        else:
+            safe_stem = re.sub(r"[^A-Za-z0-9_.-]", "_", fpath.stem) or "font"
+            key = f"{safe_stem}{ext}"
+            idx = 1
+            while key in used_entries:
+                key = f"{safe_stem}_{idx}{ext}"
+                idx += 1
+
+        archive.add(data, key)
+        used_entries.add(key)
+        added_by_path[resolved] = key
+        return key, font
+
+    reg_key, _ = _add_to_archive(
+        FONT_REGULAR_PATH,
+        f"__ui_reg{FONT_REGULAR_PATH.suffix.lower()}" if FONT_REGULAR_PATH else None,
+    )
+    bold_key, _ = _add_to_archive(
+        FONT_BOLD_PATH,
+        f"__ui_bold{FONT_BOLD_PATH.suffix.lower()}" if FONT_BOLD_PATH else None,
+    )
+    khmer_key, _ = _add_to_archive(
+        FONT_KHMER_PATH,
+        f"__khmer_os{FONT_KHMER_PATH.suffix.lower()}" if FONT_KHMER_PATH else None,
+    )
+
+    if reg_key:
+        rules.append(f'@font-face {{ font-family: "UIReg"; src: url("{reg_key}"); font-weight: normal; }}')
+    if bold_key:
+        rules.append(f'@font-face {{ font-family: "UIBold"; src: url("{bold_key}"); font-weight: normal; }}')
+        rules.append(f'@font-face {{ font-family: "UIBold"; src: url("{bold_key}"); font-weight: bold; }}')
+        if reg_key:
+            rules.append(f'@font-face {{ font-family: "UIReg"; src: url("{bold_key}"); font-weight: bold; }}')
+    elif reg_key:
+        rules.append(f'@font-face {{ font-family: "UIBold"; src: url("{reg_key}"); font-weight: normal; }}')
+        rules.append(f'@font-face {{ font-family: "UIBold"; src: url("{reg_key}"); font-weight: bold; }}')
+
+    if khmer_key:
+        rules.append(f'@font-face {{ font-family: "KhmerOS"; src: url("{khmer_key}"); font-weight: normal; }}')
+        rules.append(f'@font-face {{ font-family: "KhmerOS"; src: url("{khmer_key}"); font-weight: bold; }}')
+
+    # Also embed & register every custom font inside ./fonts/ (e.g. KhmerOSsiemreap, KhmerOSbattambang, etc.)
+    if LOCAL_FONTS_DIR.is_dir():
+        for root, _, files in os.walk(LOCAL_FONTS_DIR, followlinks=True):
+            for fname in sorted(files):
+                fpath = Path(root, fname)
+                if fpath.suffix.lower() not in _FONT_EXTENSIONS:
+                    continue
+                entry_key, font_obj = _add_to_archive(fpath)
+                if not entry_key or font_obj is None:
+                    continue
+                is_kh = _has_khmer_glyphs(font_obj)
+                aliases: list[str] = [fpath.stem]
+                internal_name = (font_obj.name or "").strip()
+                if internal_name:
+                    aliases.append(internal_name)
+                    base_name = re.sub(r"\s+(Regular|Bold|Italic|Oblique)$", "", internal_name, flags=re.IGNORECASE).strip()
+                    if base_name:
+                        aliases.append(base_name)
+                seen_alias: set[str] = set()
+                for alias in aliases:
+                    clean_alias = alias.replace('"', "").replace("'", "").strip()
+                    if not clean_alias or clean_alias in seen_alias:
+                        continue
+                    seen_alias.add(clean_alias)
+                    if is_kh:
+                        khmer_family_names.add(clean_alias)
+                    rules.append(f'@font-face {{ font-family: "{clean_alias}"; src: url("{entry_key}"); font-weight: normal; }}')
+                    rules.append(f'@font-face {{ font-family: "{clean_alias}"; src: url("{entry_key}"); font-weight: bold; }}')
+
+    if not used_entries:
+        logger.warning("No font files found in %s; falling back to PyMuPDF built-in fonts.", FONT_SEARCH_DIRS)
+        return None, "", khmer_family_names
+
+    return archive, "\n".join(rules), khmer_family_names
+
+
+FONT_ARCHIVE, BASE_FONT_CSS, _KHMER_FAMILY_NAMES = _build_font_archive_and_css()
 
 
 def _has_khmer(text: str) -> bool:
-    return any("\u1780" <= ch <= "\u17ff" for ch in text)
+    return any(("\u1780" <= ch <= "\u17ff") or ("\u19e0" <= ch <= "\u19ff") for ch in text)
 
 
 def _fmt_amount(val: float) -> str:
@@ -477,13 +738,36 @@ class _FontRegistry:
     def __init__(self, page: pymupdf.Page):
         self.page = page
         self.reg_name = "UIReg" if FONT_REGULAR_FILE else "sans-serif"
-        self.bold_name = "UIBold" if FONT_BOLD_FILE else self.reg_name
+        self.bold_name = "UIBold" if (FONT_BOLD_FILE or FONT_REGULAR_FILE) else self.reg_name
         self.khmer_name = "KhmerOS" if FONT_KHMER_FILE else self.reg_name
 
     def pick(self, text: str, bold: bool=False) -> str:
-        if _has_khmer(text):
+        # Non-Khmer runs use UIBold/UIReg; Khmer runs are explicitly spanned to KhmerOS in _draw_text
+        if _has_khmer(text) and not FONT_REGULAR_FILE:
             return self.khmer_name
         return self.bold_name if bold else self.reg_name
+
+
+def _format_html_text(text: str, fontfamily: str) -> str:
+    """
+    Wraps Khmer script runs in explicit <span style="font-family:'KhmerOS'"> tags so
+    MuPDF uses Khmer OS Siemreap instead of its built-in fallback on mixed Khmer+English text.
+    """
+    if not text:
+        return ""
+    if not FONT_KHMER_FILE or not _has_khmer(text) or fontfamily in _KHMER_FAMILY_NAMES:
+        return html_lib.escape(text)
+
+    parts: list[str] = []
+    for idx, segment in enumerate(_KHMER_RUN_RE.split(text)):
+        if not segment:
+            continue
+        escaped_seg = html_lib.escape(segment)
+        if idx % 2 == 1:
+            parts.append(f'<span style="font-family:\'KhmerOS\';font-weight:normal;">{escaped_seg}</span>')
+        else:
+            parts.append(escaped_seg)
+    return "".join(parts)
 
 
 def _draw_text(
@@ -497,15 +781,14 @@ def _draw_text(
     bold: bool=False,
 ):
     """Renders text using PyMuPDF Story/htmlbox so Khmer OpenType shaping is 100% accurate."""
-    escaped = html_lib.escape(text)
+    formatted = _format_html_text(text, fontfamily)
     weight = "bold" if bold else "normal"
-    # Use KhmerOS as fallback so mixed English + Khmer strings shape cleanly
-    family_stack = f"'{fontfamily}', 'KhmerOS', sans-serif"
+    family_stack = f"'{fontfamily}', 'KhmerOS', sans-serif" if FONT_KHMER_FILE else f"'{fontfamily}', sans-serif"
     html = (
         f"<style>{BASE_FONT_CSS}</style>"
         f'<div style="margin:0;padding:0;font-family:{family_stack};'
         f'font-size:{fontsize}pt;font-weight:{weight};color:{color_hex};'
-        f'text-align:{align};line-height:1.25;">{escaped}</div>'
+        f'text-align:{align};line-height:1.25;">{formatted}</div>'
     )
     page.insert_htmlbox(rect, html, archive=FONT_ARCHIVE)
 
@@ -771,7 +1054,7 @@ def _draw_entity_card(
         fontfamily=fonts.pick(name_str, bold=True),
         color_hex=accent_hex,
         align="left",
-        bold=not _has_khmer(name_str),
+        bold=True,
     )
 
     # TIN/BIN • Inv count on left + Amount (KHR & short USD) on right (tightened closer to Name)
@@ -1083,7 +1366,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
             fontfamily=fonts.pick(comp_label, bold=True),
             color_hex="#FFFFFF",
             align="center",
-            bold=not _has_khmer(comp_label),
+            bold=True,
         )
         _draw_text(
             page,
@@ -1113,7 +1396,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
             fontfamily=fonts.pick(comp_label, bold=True),
             color_hex="#FFFFFF",
             align="center",
-            bold=not _has_khmer(comp_label),
+            bold=True,
         )
         _draw_text(
             page,

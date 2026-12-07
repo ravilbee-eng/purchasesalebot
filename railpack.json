@@ -2,6 +2,12 @@
   "$schema": "https://schema.railpack.com",
   "provider": "python",
   "deploy": {
+    "aptPackages": [
+      "...",
+      "fontconfig",
+      "fonts-dejavu-core",
+      "fonts-liberation"
+    ],
     "startCommand": "python tax_merger_bot.py"
   }
 }
