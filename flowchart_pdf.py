@@ -1275,7 +1275,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     buf_label_n = len(buffers)
     cus_label_n = len(sal["top5"]) if sal["top5"] else cus_top_n
 
-    gen_date = datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M")
+    gen_date = datetime.now(LOCAL_TZ).strftime("%Y-%m-%d")
     if has_buffers:
         if sup_label_n == buf_label_n:
             top_badge = f"TOP {sup_label_n} SUPPLIERS/BUFFERS | TOP {cus_label_n} CUSTOMERS"
