@@ -320,6 +320,13 @@ def _build_font_archive_and_css() -> tuple[pymupdf.Archive | None, str, set[str]
 
 
 FONT_ARCHIVE, BASE_FONT_CSS, _KHMER_FAMILY_NAMES = _build_font_archive_and_css()
+logger.info(
+    "Flowchart PDF fonts loaded | reg=%s | bold=%s | khmer=%s | search_dirs=%s",
+    FONT_REGULAR_PATH,
+    FONT_BOLD_PATH,
+    FONT_KHMER_PATH,
+    [str(d) for d in FONT_SEARCH_DIRS],
+)
 
 
 def _has_khmer(text: str) -> bool:
@@ -742,16 +749,17 @@ class _FontRegistry:
         self.khmer_name = "KhmerOS" if FONT_KHMER_FILE else self.reg_name
 
     def pick(self, text: str, bold: bool=False) -> str:
-        # Non-Khmer runs use UIBold/UIReg; Khmer runs are explicitly spanned to KhmerOS in _draw_text
-        if _has_khmer(text) and not FONT_REGULAR_FILE:
+        # Use KhmerOS for the full string whenever Khmer script is present so punctuation,
+        # digits, and English words inside Khmer lines stay consistent with Khmer OS Siemreap.
+        if _has_khmer(text) and FONT_KHMER_FILE:
             return self.khmer_name
         return self.bold_name if bold else self.reg_name
 
 
 def _format_html_text(text: str, fontfamily: str) -> str:
     """
-    Wraps Khmer script runs in explicit <span style="font-family:'KhmerOS'"> tags so
-    MuPDF uses Khmer OS Siemreap instead of its built-in fallback on mixed Khmer+English text.
+    Wraps Khmer script runs in explicit <span style="font-family:'KhmerOS'"> tags
+    if a non-Khmer fontfamily was explicitly passed for a string containing Khmer.
     """
     if not text:
         return ""
@@ -782,7 +790,7 @@ def _draw_text(
 ):
     """Renders text using PyMuPDF Story/htmlbox so Khmer OpenType shaping is 100% accurate."""
     formatted = _format_html_text(text, fontfamily)
-    weight = "bold" if bold else "normal"
+    weight = "bold" if (bold and fontfamily not in _KHMER_FAMILY_NAMES) else "normal"
     family_stack = f"'{fontfamily}', 'KhmerOS', sans-serif" if FONT_KHMER_FILE else f"'{fontfamily}', sans-serif"
     html = (
         f"<style>{BASE_FONT_CSS}</style>"

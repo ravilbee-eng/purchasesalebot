@@ -9,8 +9,5 @@ cmds = [
   "fc-cache -f -v"
 ]
 
-[variables]
-FONTCONFIG_FILE = "/etc/fonts/fonts.conf"
-
 [start]
 cmd = "python tax_merger_bot.py"
