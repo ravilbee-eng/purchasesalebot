@@ -1014,15 +1014,31 @@ def _draw_entity_card(
     accent_hex: str,
     soft_bg_hex: str,
     border_hex: str,
+    title_hex: str | None=None,
+    is_others: bool=False,
 ):
     accent = _rgb(accent_hex)
     soft_bg = _rgb(soft_bg_hex)
-    border = _rgb(border_hex)
-    white = _rgb("#FFFFFF")
+    border = _rgb("#CBD5E1" if is_others else border_hex)
+    card_bg = _rgb("#F8FAFC" if is_others else "#FFFFFF")
     bar_track = _rgb("#E2E8F0")
+    shadow_color = _rgb("#E2E8F0")
 
-    # Card background & border
-    page.draw_rect(rect, color=border, fill=white, width=0.9, radius=0.08)
+    name_color_hex = title_hex or accent_hex
+    amt_color_hex = "#0F172A" if not is_others else "#1E293B"
+    badge_bg = _rgb("#F1F5F9") if is_others else soft_bg
+    badge_border = _rgb("#94A3B8") if is_others else accent
+    badge_text_hex = "#475569" if is_others else name_color_hex
+
+    # Subtle drop shadow + card background & border
+    shadow_rect = pymupdf.Rect(rect.x0 + 1.2, rect.y0 + 1.5, rect.x1 + 1.2, rect.y1 + 1.5)
+    page.draw_rect(shadow_rect, color=None, fill=shadow_color, radius=0.08)
+    page.draw_rect(rect, color=border, fill=card_bg, width=0.95, radius=0.08)
+
+    # Subtle left accent strip on top-ranked cards
+    if not is_others:
+        strip_rect = pymupdf.Rect(rect.x0 + 0.6, rect.y0 + 5, rect.x0 + 3.0, rect.y1 - 5)
+        page.draw_rect(strip_rect, color=None, fill=accent, radius=0.4)
 
     is_compact = rect.height <= 52
 
@@ -1032,7 +1048,7 @@ def _draw_entity_card(
         if is_compact
         else pymupdf.Rect(rect.x0 + 7, rect.y0 + 5, rect.x0 + 30, rect.y0 + 21)
     )
-    page.draw_rect(badge_rect, color=accent, fill=soft_bg, width=0.8, radius=0.25)
+    page.draw_rect(badge_rect, color=badge_border, fill=badge_bg, width=0.85, radius=0.25)
     badge_dy = 0.5 if is_compact else 1
     rank_val = item["rank"]
     rank_label = f"#{rank_val}" if isinstance(rank_val, int) else str(rank_val)
@@ -1042,7 +1058,7 @@ def _draw_entity_card(
         rank_label,
         fontsize=7.2 if is_compact else 7.8,
         fontfamily=fonts.bold_name,
-        color_hex=accent_hex,
+        color_hex=badge_text_hex,
         align="center",
         bold=True,
     )
@@ -1058,14 +1074,14 @@ def _draw_entity_card(
         page,
         name_rect,
         name_str,
-        fontsize=7.4 if is_compact else 7.7,
+        fontsize=7.5 if is_compact else 7.8,
         fontfamily=fonts.pick(name_str, bold=True),
-        color_hex=accent_hex,
+        color_hex=name_color_hex if not is_others else "#334155",
         align="left",
         bold=True,
     )
 
-    # TIN/BIN • Inv count on left + Amount (KHR & short USD) on right (tightened closer to Name)
+    # TIN/BIN • Inv count on left + Amount (KHR & short USD) on right
     inv_cnt = item.get("inv_count")
     if item.get("sub_label"):
         sub_str = item["sub_label"]
@@ -1082,9 +1098,9 @@ def _draw_entity_card(
         page,
         tin_rect,
         _truncate(sub_str, 34),
-        fontsize=6.1 if is_compact else 6.4,
+        fontsize=6.2 if is_compact else 6.5,
         fontfamily=fonts.reg_name,
-        color_hex="#64748B",
+        color_hex="#475569",
         align="left",
     )
 
@@ -1098,9 +1114,9 @@ def _draw_entity_card(
         page,
         amt_rect,
         amt_str,
-        fontsize=6.8 if is_compact else 7.1,
+        fontsize=6.9 if is_compact else 7.2,
         fontfamily=fonts.bold_name,
-        color_hex=accent_hex,
+        color_hex=amt_color_hex,
         align="right",
         bold=True,
     )
@@ -1117,13 +1133,13 @@ def _draw_entity_card(
         page,
         desc_rect,
         desc_text,
-        fontsize=6.1 if is_compact else 6.4,
+        fontsize=6.2 if is_compact else 6.5,
         fontfamily=fonts.pick(desc_text),
-        color_hex="#475569" if raw_desc else "#94A3B8",
+        color_hex="#334155" if raw_desc else "#94A3B8",
         align="left",
     )
 
-    # Progress bar moved up close to Description + Percentage right after the bar
+    # Progress bar + Percentage right after the bar
     bar_x0 = rect.x0 + 8
     bar_x1 = rect.x1 - 40
     bar_y0 = rect.y0 + (40 if is_compact else 46)
@@ -1132,7 +1148,7 @@ def _draw_entity_card(
         pymupdf.Rect(bar_x0, bar_y0, bar_x1, bar_y1),
         color=None,
         fill=bar_track,
-        radius=0.4,
+        radius=0.45,
     )
     fill_ratio = max(0.02, min(1.0, item["share"] / 100.0))
     fill_x1 = bar_x0 + (bar_x1 - bar_x0) * fill_ratio
@@ -1140,15 +1156,15 @@ def _draw_entity_card(
         pymupdf.Rect(bar_x0, bar_y0, fill_x1, bar_y1),
         color=None,
         fill=accent,
-        radius=0.4,
+        radius=0.45,
     )
     _draw_text(
         page,
         pymupdf.Rect(rect.x1 - 39, bar_y0 - 4, rect.x1 - 7, bar_y1 + 4),
         f"{item['share']:.1f}%",
-        fontsize=6.4 if is_compact else 6.7,
+        fontsize=6.5 if is_compact else 6.8,
         fontfamily=fonts.bold_name,
-        color_hex=accent_hex,
+        color_hex=name_color_hex,
         align="right",
         bold=True,
     )
@@ -1215,12 +1231,12 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     fonts = _FontRegistry(page)
 
     # Palette
-    bg_page = _rgb("#F8FAFC")
+    bg_page = _rgb("#F1F5F9")
     navy = _rgb("#0F172A")
     slate_dark = _rgb("#1E293B")
     white = _rgb("#FFFFFF")
-    blue_hex, blue_soft, blue_border = "#1D4ED8", "#EFF6FF", "#BFDBFE"
-    green_hex, green_soft, green_border = "#047857", "#ECFDF5", "#A7F3D0"
+    blue_hex, blue_title_hex, blue_soft, blue_border = "#2563EB", "#1E40AF", "#EFF6FF", "#93C5FD"
+    green_hex, green_title_hex, green_soft, green_border = "#059669", "#065F46", "#ECFDF5", "#6EE7B7"
     blue_rgb = _rgb(blue_hex)
     green_rgb = _rgb(green_hex)
 
@@ -1230,6 +1246,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     # --- HEADER BANNER ---
     header_rect = pymupdf.Rect(0, 0, 842, 66)
     page.draw_rect(header_rect, color=None, fill=navy)
+    page.draw_rect(pymupdf.Rect(0, 63.5, 842, 66), color=None, fill=_rgb("#0284C7"))
 
     _draw_text(
         page,
@@ -1250,7 +1267,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         subtitle,
         fontsize=8.8,
         fontfamily=fonts.pick(subtitle),
-        color_hex="#CBD5E1",
+        color_hex="#E2E8F0",
         align="left",
     )
 
@@ -1287,7 +1304,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         f"Generated: {gen_date}",
         fontsize=7.8,
         fontfamily=fonts.reg_name,
-        color_hex="#94A3B8",
+        color_hex="#CBD5E1",
         align="right",
     )
 
@@ -1300,8 +1317,8 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     page.draw_rect(
         pymupdf.Rect(left_x0, 82, left_x1, 106),
         color=_rgb(blue_border),
-        fill=_rgb(blue_soft),
-        width=0.9,
+        fill=_rgb("#DBEAFE"),
+        width=0.95,
         radius=0.15,
     )
     _draw_text(
@@ -1310,7 +1327,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         f"TOP {sup_label_n} SUPPLIERS (PURCHASE)",
         fontsize=8.8,
         fontfamily=fonts.bold_name,
-        color_hex=blue_hex,
+        color_hex=blue_title_hex,
         align="center",
         bold=True,
     )
@@ -1320,7 +1337,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         pymupdf.Rect(mid_x0, 82, mid_x1, 106),
         color=slate_dark,
         fill=slate_dark,
-        width=0.9,
+        width=0.95,
         radius=0.15,
     )
     _draw_text(
@@ -1338,8 +1355,8 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     page.draw_rect(
         pymupdf.Rect(right_x0, 82, right_x1, 106),
         color=_rgb(green_border),
-        fill=_rgb(green_soft),
-        width=0.9,
+        fill=_rgb("#D1FAE5"),
+        width=0.95,
         radius=0.15,
     )
     _draw_text(
@@ -1348,14 +1365,20 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         f"TOP {cus_label_n} CUSTOMERS (SALE)",
         fontsize=8.8,
         fontfamily=fonts.bold_name,
-        color_hex=green_hex,
+        color_hex=green_title_hex,
         align="center",
         bold=True,
     )
 
     # --- CENTER COMPANY HUB ---
     hub_rect = pymupdf.Rect(mid_x0, 120, mid_x1, hub_bottom)
-    page.draw_rect(hub_rect, color=_rgb("#CBD5E1"), fill=white, width=1.2, radius=0.05)
+    page.draw_rect(
+        pymupdf.Rect(hub_rect.x0 + 1.5, hub_rect.y0 + 1.8, hub_rect.x1 + 1.5, hub_rect.y1 + 1.8),
+        color=None,
+        fill=_rgb("#E2E8F0"),
+        radius=0.05,
+    )
+    page.draw_rect(hub_rect, color=_rgb("#CBD5E1"), fill=white, width=1.1, radius=0.05)
 
     # Hub top banner (taller to fit full company name)
     hub_banner = pymupdf.Rect(mid_x0, 120, mid_x1, 178)
@@ -1392,7 +1415,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
             f"Period: {years_str}",
             fontsize=7.4,
             fontfamily=fonts.reg_name,
-            color_hex="#94A3B8",
+            color_hex="#CBD5E1",
             align="center",
         )
     else:
@@ -1412,20 +1435,21 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
             f"Period: {years_str}",
             fontsize=8,
             fontfamily=fonts.reg_name,
-            color_hex="#94A3B8",
+            color_hex="#CBD5E1",
             align="center",
         )
 
     # Metric 1 (TOP): Total Sale (Outflow) — center Y = 216.0
     sal_box = pymupdf.Rect(mid_x0 + 12, 186, mid_x1 - 12, 246)
-    page.draw_rect(sal_box, color=_rgb(green_border), fill=_rgb(green_soft), width=0.8, radius=0.1)
+    page.draw_rect(sal_box, color=_rgb(green_border), fill=_rgb(green_soft), width=0.9, radius=0.1)
+    page.draw_rect(pymupdf.Rect(sal_box.x0 + 0.6, sal_box.y0 + 6, sal_box.x0 + 3.0, sal_box.y1 - 6), color=None, fill=green_rgb, radius=0.4)
     _draw_text(
         page,
         pymupdf.Rect(sal_box.x0 + 10, sal_box.y0 + 6, sal_box.x1 - 10, sal_box.y0 + 20),
         "TOTAL SALE (OUTFLOW)",
         fontsize=7.4,
         fontfamily=fonts.bold_name,
-        color_hex=green_hex,
+        color_hex=green_title_hex,
         align="left",
         bold=True,
     )
@@ -1445,20 +1469,21 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         f"{sal['entity_count']:,} Customers  •  {sal['tx_count']:,} Invoices",
         fontsize=7.2,
         fontfamily=fonts.reg_name,
-        color_hex="#64748B",
+        color_hex="#475569",
         align="left",
     )
 
     # Metric 2 (MIDDLE): Total Purchase (Inflow) — center Y = 284.0
     pur_box = pymupdf.Rect(mid_x0 + 12, 254, mid_x1 - 12, 314)
-    page.draw_rect(pur_box, color=_rgb(blue_border), fill=_rgb(blue_soft), width=0.8, radius=0.1)
+    page.draw_rect(pur_box, color=_rgb(blue_border), fill=_rgb(blue_soft), width=0.9, radius=0.1)
+    page.draw_rect(pymupdf.Rect(pur_box.x0 + 0.6, pur_box.y0 + 6, pur_box.x0 + 3.0, pur_box.y1 - 6), color=None, fill=blue_rgb, radius=0.4)
     _draw_text(
         page,
         pymupdf.Rect(pur_box.x0 + 10, pur_box.y0 + 6, pur_box.x1 - 10, pur_box.y0 + 20),
         "TOTAL PURCHASE (INFLOW)",
         fontsize=7.4,
         fontfamily=fonts.bold_name,
-        color_hex=blue_hex,
+        color_hex=blue_title_hex,
         align="left",
         bold=True,
     )
@@ -1486,25 +1511,33 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         pur_sub_text,
         fontsize=pur_sub_size,
         fontfamily=fonts.reg_name,
-        color_hex="#64748B",
+        color_hex="#475569",
         align="left",
     )
 
-    # Metric 3: Net Difference
+    # Metric 3: Net Difference (Indigo when >= 0, Rose-Red when negative)
     net_val = summary["net_amount"]
-    net_accent_hex = "#690069"
-    net_bg = _rgb("#e1eaff")
-    net_border = _rgb("#d573f8")
+    if net_val >= 0:
+        net_accent_hex = "#4338CA"
+        net_value_hex = "#312E81"
+        net_bg = _rgb("#EEF2FF")
+        net_border = _rgb("#A5B4FC")
+    else:
+        net_accent_hex = "#B91C1C"
+        net_value_hex = "#7F1D1D"
+        net_bg = _rgb("#FFF1F2")
+        net_border = _rgb("#FDA4AF")
 
     net_box = pymupdf.Rect(mid_x0 + 12, 322, mid_x1 - 12, 366)
-    page.draw_rect(net_box, color=net_border, fill=net_bg, width=0.8, radius=0.1)
+    page.draw_rect(net_box, color=net_border, fill=net_bg, width=0.9, radius=0.1)
+    page.draw_rect(pymupdf.Rect(net_box.x0 + 0.6, net_box.y0 + 5, net_box.x0 + 3.0, net_box.y1 - 5), color=None, fill=_rgb(net_accent_hex), radius=0.4)
     _draw_text(
         page,
         pymupdf.Rect(net_box.x0 + 10, net_box.y0 + 5, net_box.x0 + 124, net_box.y0 + 19),
         "NET BALANCE (SALE - PURCHASE)",
         fontsize=6.1,
         fontfamily=fonts.bold_name,
-        color_hex="#64748B",
+        color_hex="#475569",
         align="left",
         bold=True,
     )
@@ -1513,7 +1546,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         page,
         pymupdf.Rect(net_box.x0 + 120, net_box.y0 + 5, net_box.x1 - 10, net_box.y0 + 19),
         f"Margin: {margin_pct:+.1f}%",
-        fontsize=6.3,
+        fontsize=6.4,
         fontfamily=fonts.bold_name,
         color_hex=net_accent_hex,
         align="right",
@@ -1526,7 +1559,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         f"{net_prefix}{_fmt_amount(net_val)}  ({_fmt_usd_short(net_val)})",
         fontsize=9.6,
         fontfamily=fonts.bold_name,
-        color_hex=net_accent_hex,
+        color_hex=net_value_hex,
         align="left",
         bold=True,
     )
@@ -1550,7 +1583,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         share_label,
         fontsize=share_size,
         fontfamily=fonts.bold_name,
-        color_hex="#64748B",
+        color_hex="#475569",
         align="center",
         bold=True,
     )
@@ -1558,7 +1591,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     # Yearly Purchase & Sale Breakdown Table
     if display_years:
         tbl_box = pymupdf.Rect(mid_x0 + 12, tbl_y0, mid_x1 - 12, tbl_y0 + tbl_h)
-        page.draw_rect(tbl_box, color=_rgb("#E2E8F0"), fill=_rgb("#F8FAFC"), width=0.8, radius=0.08)
+        page.draw_rect(tbl_box, color=_rgb("#CBD5E1"), fill=_rgb("#F8FAFC"), width=0.85, radius=0.08)
 
         rows_html = ""
         if has_buffers:
@@ -1567,16 +1600,16 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
             hdr_cols = (
                 f'<th style="text-align:left;padding:{pad};">Year</th>'
                 f'<th style="text-align:right;padding:{pad};">Purchase (Inc.Buf)</th>'
-                f'<th style="text-align:right;padding:{pad};color:#B91C1C;">Buffer</th>'
+                f'<th style="text-align:right;padding:{pad};color:#DC2626;">Buffer</th>'
                 f'<th style="text-align:right;padding:{pad};">Sale</th>'
             )
             for yr_row in display_years:
                 rows_html += (
                     f'<tr>'
                     f'<td style="padding:{pad};font-weight:bold;color:#0F172A;border-top:1px solid #E2E8F0;">{yr_row["year"]}</td>'
-                    f'<td style="padding:{pad};text-align:right;color:{blue_hex};border-top:1px solid #E2E8F0;">{_fmt_amount(yr_row["purchase"])}</td>'
+                    f'<td style="padding:{pad};text-align:right;color:{blue_title_hex};border-top:1px solid #E2E8F0;">{_fmt_amount(yr_row["purchase"])}</td>'
                     f'<td style="padding:{pad};text-align:right;color:#B91C1C;border-top:1px solid #E2E8F0;">{_fmt_amount(yr_row.get("buffer", 0.0))}</td>'
-                    f'<td style="padding:{pad};text-align:right;color:{green_hex};border-top:1px solid #E2E8F0;">{_fmt_amount(yr_row["sale"])}</td>'
+                    f'<td style="padding:{pad};text-align:right;color:{green_title_hex};border-top:1px solid #E2E8F0;">{_fmt_amount(yr_row["sale"])}</td>'
                     f'</tr>'
                 )
         else:
@@ -1591,8 +1624,8 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
                 rows_html += (
                     f'<tr>'
                     f'<td style="padding:{pad};font-weight:bold;color:#0F172A;border-top:1px solid #E2E8F0;">{yr_row["year"]}</td>'
-                    f'<td style="padding:{pad};text-align:right;color:{blue_hex};border-top:1px solid #E2E8F0;">{_fmt_amount(yr_row["purchase"])}</td>'
-                    f'<td style="padding:{pad};text-align:right;color:{green_hex};border-top:1px solid #E2E8F0;">{_fmt_amount(yr_row["sale"])}</td>'
+                    f'<td style="padding:{pad};text-align:right;color:{blue_title_hex};border-top:1px solid #E2E8F0;">{_fmt_amount(yr_row["purchase"])}</td>'
+                    f'<td style="padding:{pad};text-align:right;color:{green_title_hex};border-top:1px solid #E2E8F0;">{_fmt_amount(yr_row["sale"])}</td>'
                     f'</tr>'
                 )
 
@@ -1600,9 +1633,9 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
             f"<style>{BASE_FONT_CSS}</style>"
             f'<div style="font-family:\'{fonts.reg_name}\',\'UIReg\',sans-serif;font-size:6.8pt;margin:0;padding:0;">'
             f'<div style="font-family:\'{fonts.bold_name}\',\'UIBold\',sans-serif;font-weight:bold;font-size:6.8pt;'
-            f'color:#475569;margin-bottom:4px;letter-spacing:0.3px;">ANNUAL SUMMARY BY YEAR</div>'
+            f'color:#334155;margin-bottom:4px;letter-spacing:0.3px;">ANNUAL SUMMARY BY YEAR</div>'
             f'<table style="width:100%;border-collapse:collapse;font-size:{tbl_font};">'
-            f'<thead><tr style="color:#64748B;font-weight:bold;">{hdr_cols}</tr></thead>'
+            f'<thead><tr style="color:#475569;font-weight:bold;">{hdr_cols}</tr></thead>'
             f'<tbody>{rows_html}</tbody>'
             f'</table></div>'
         )
@@ -1614,7 +1647,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
 
     # --- VAT SUMMARY & BUFFER VAT RISK BOX ---
     vat_box = pymupdf.Rect(mid_x0 + 12, vat_y0, mid_x1 - 12, vat_y0 + vat_h)
-    page.draw_rect(vat_box, color=_rgb("#E2E8F0"), fill=_rgb("#F8FAFC"), width=0.8, radius=0.08)
+    page.draw_rect(vat_box, color=_rgb("#CBD5E1"), fill=_rgb("#F8FAFC"), width=0.85, radius=0.08)
 
     out_vat = sal.get("total_vat", 0.0)
     in_vat = pur.get("total_vat", 0.0)
@@ -1623,12 +1656,12 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
 
     vat_rows_html = (
         f'<tr>'
-        f'<td style="padding:1.5px 2px;color:#475569;border-top:1px solid #E2E8F0;">Output VAT (Sale)</td>'
-        f'<td style="padding:1.5px 2px;text-align:right;font-weight:bold;color:{green_hex};border-top:1px solid #E2E8F0;">{_fmt_amount(out_vat)} ({_fmt_usd_short(out_vat)})</td>'
+        f'<td style="padding:1.5px 2px;color:#334155;border-top:1px solid #E2E8F0;">Output VAT (Sale)</td>'
+        f'<td style="padding:1.5px 2px;text-align:right;font-weight:bold;color:{green_title_hex};border-top:1px solid #E2E8F0;">{_fmt_amount(out_vat)} ({_fmt_usd_short(out_vat)})</td>'
         f'</tr>'
         f'<tr>'
-        f'<td style="padding:1.5px 2px;color:#475569;border-top:1px solid #E2E8F0;">Input VAT (Purchase)</td>'
-        f'<td style="padding:1.5px 2px;text-align:right;font-weight:bold;color:{blue_hex};border-top:1px solid #E2E8F0;">{_fmt_amount(in_vat)} ({_fmt_usd_short(in_vat)})</td>'
+        f'<td style="padding:1.5px 2px;color:#334155;border-top:1px solid #E2E8F0;">Input VAT (Purchase)</td>'
+        f'<td style="padding:1.5px 2px;text-align:right;font-weight:bold;color:{blue_title_hex};border-top:1px solid #E2E8F0;">{_fmt_amount(in_vat)} ({_fmt_usd_short(in_vat)})</td>'
         f'</tr>'
     )
     if has_buffers:
@@ -1638,7 +1671,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
             f'<td style="padding:1.5px 2px;text-align:right;font-weight:bold;color:#B91C1C;border-top:1px solid #E2E8F0;">{_fmt_amount(buf_vat)} ({_fmt_usd_short(buf_vat)})</td>'
             f'</tr>'
         )
-    net_vat_color = green_hex if net_vat >= 0 else "#B91C1C"
+    net_vat_color = green_title_hex if net_vat >= 0 else "#B91C1C"
     vat_rows_html += (
         f'<tr>'
         f'<td style="padding:1.5px 2px;font-weight:bold;color:#0F172A;border-top:1px solid #CBD5E1;">Net VAT (Out - In)</td>'
@@ -1650,7 +1683,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         f"<style>{BASE_FONT_CSS}</style>"
         f'<div style="font-family:\'{fonts.reg_name}\',\'UIReg\',sans-serif;font-size:6.3pt;margin:0;padding:0;">'
         f'<div style="font-family:\'{fonts.bold_name}\',\'UIBold\',sans-serif;font-weight:bold;font-size:6.6pt;'
-        f'color:#475569;margin-bottom:3px;letter-spacing:0.3px;">VAT SUMMARY (OUTPUT vs INPUT)</div>'
+        f'color:#334155;margin-bottom:3px;letter-spacing:0.3px;">VAT SUMMARY (OUTPUT vs INPUT)</div>'
         f'<table style="width:100%;border-collapse:collapse;font-size:6.2pt;">'
         f'<tbody>{vat_rows_html}</tbody>'
         f'</table></div>'
@@ -1662,9 +1695,10 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     )
 
     # --- LEFT SIDE: TOP 5 SUPPLIERS + FLOW ARROWS ---
-    red_hex = "#B91C1C"
+    red_hex = "#DC2626"
+    red_title_hex = "#991B1B"
     red_soft = "#FEF2F2"
-    red_border_hex = "#FECACA"
+    red_border_hex = "#FCA5A5"
     red_rgb = _rgb(red_hex)
 
     # Target Y coordinates inside Total Purchase box [254..314] (center = 284.0)
@@ -1678,7 +1712,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         for idx, item in enumerate(pur["top5"]):
             y0 = start_y + idx * (sup_card_h + sup_card_gap)
             rect = pymupdf.Rect(left_x0, y0, left_x1, y0 + sup_card_h)
-            _draw_entity_card(page, fonts, rect, item, blue_hex, blue_soft, blue_border)
+            _draw_entity_card(page, fonts, rect, item, blue_hex, blue_soft, blue_border, title_hex=blue_title_hex)
             pur_ys.append(y0 + sup_card_h / 2)
 
         cur_y = start_y + len(pur["top5"]) * (sup_card_h + sup_card_gap)
@@ -1694,7 +1728,10 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
                 "amount": pur["others_amount"],
                 "share": pur["others_share"],
             }
-            _draw_entity_card(page, fonts, orect, other_sup_item, blue_hex, blue_soft, blue_border)
+            _draw_entity_card(
+                page, fonts, orect, other_sup_item, blue_hex, blue_soft, blue_border,
+                title_hex=blue_title_hex, is_others=True,
+            )
             pur_ys.append(cur_y + sup_others_h / 2)
             cur_y += sup_others_h + 8
 
@@ -1718,7 +1755,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     # --- BUFFER (FAKE) ENTERPRISES SECTION ---
     if has_buffers:
         buf_hdr = pymupdf.Rect(left_x0, cur_y, left_x1, cur_y + 24)
-        page.draw_rect(buf_hdr, color=_rgb(red_border_hex), fill=_rgb(red_hex), width=0.9, radius=0.15)
+        page.draw_rect(buf_hdr, color=_rgb("#B91C1C"), fill=_rgb("#B91C1C"), width=0.9, radius=0.15)
         # Draw crisp vector warning icon so no external symbol font is needed
         warn_cx = buf_hdr.x0 + 70
         warn_cy = buf_hdr.y0 + 12.2
@@ -1751,7 +1788,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         buf_ys = []
         for buf in buffers:
             brect = pymupdf.Rect(left_x0, cur_y, left_x1, cur_y + sup_card_h)
-            _draw_entity_card(page, fonts, brect, buf, red_hex, red_soft, red_border_hex)
+            _draw_entity_card(page, fonts, brect, buf, red_hex, red_soft, red_border_hex, title_hex=red_title_hex)
             buf_ys.append(cur_y + sup_card_h / 2)
             cur_y += sup_card_h + buf_gap
 
@@ -1766,20 +1803,23 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
                 "amount": pur["buffers_others_amount"],
                 "share": pur["buffers_others_share"],
             }
-            _draw_entity_card(page, fonts, borect, other_buf_item, red_hex, red_soft, red_border_hex)
+            _draw_entity_card(
+                page, fonts, borect, other_buf_item, red_hex, red_soft, red_border_hex,
+                title_hex=red_title_hex, is_others=True,
+            )
             buf_ys.append(cur_y + sup_card_h / 2)
             cur_y += sup_card_h + buf_gap
 
         buf_inv_total = pur.get("buffers_total_inv", sum(b.get("inv_count", 0) for b in buffers))
         tot_row = pymupdf.Rect(left_x0, cur_y, left_x1, cur_y + 24)
-        page.draw_rect(tot_row, color=_rgb(red_hex), fill=_rgb("#FEE2E2"), width=0.8, radius=0.12)
+        page.draw_rect(tot_row, color=_rgb("#DC2626"), fill=_rgb("#FEE2E2"), width=0.85, radius=0.12)
         _draw_text(
             page,
             pymupdf.Rect(tot_row.x0 + 5, tot_row.y0 + 6, tot_row.x1 - 5, tot_row.y1 - 2),
             f"Total Buffers: {_fmt_amount(pur['buffers_amount'])} ({_fmt_usd_short(pur['buffers_amount'])}) • {buf_inv_total:,} Inv • {pur['buffers_share']:.1f}%",
             fontsize=6.6,
             fontfamily=fonts.bold_name,
-            color_hex=red_hex,
+            color_hex=red_title_hex,
             align="center",
             bold=True,
         )
@@ -1796,7 +1836,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         for idx, item in enumerate(sal["top5"]):
             y0 = start_y + idx * (cus_card_h + cus_card_gap)
             rect = pymupdf.Rect(right_x0, y0, right_x1, y0 + cus_card_h)
-            _draw_entity_card(page, fonts, rect, item, green_hex, green_soft, green_border)
+            _draw_entity_card(page, fonts, rect, item, green_hex, green_soft, green_border, title_hex=green_title_hex)
             sal_ys.append(y0 + cus_card_h / 2)
 
         if sal["others_count"] > 0:
@@ -1811,7 +1851,10 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
                 "amount": sal["others_amount"],
                 "share": sal["others_share"],
             }
-            _draw_entity_card(page, fonts, orect, other_cus_item, green_hex, green_soft, green_border)
+            _draw_entity_card(
+                page, fonts, orect, other_cus_item, green_hex, green_soft, green_border,
+                title_hex=green_title_hex, is_others=True,
+            )
             sal_ys.append(oy0 + cus_others_h / 2)
 
         _draw_diverging_bus(page, mid_x1 + 2, sal_arrow_y, right_x0 - 2, sal_ys, green_rgb, width=1.6)
