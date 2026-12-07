@@ -11,6 +11,14 @@ import openpyxl
 from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
 from openpyxl.utils import get_column_letter
 
+# Enable logging in Local UTC+7 (+07:00) before importing flowchart_pdf so font logs appear
+LOCAL_TZ = timezone(timedelta(hours=7))
+logging.Formatter.converter = lambda *args: datetime.now(LOCAL_TZ).timetuple()
+logging.basicConfig(
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
+)
+logger = logging.getLogger(__name__)
+
 from flowchart_pdf import (
     _extract_company_name,
     build_fake_match_set,
@@ -28,14 +36,6 @@ from telegram.ext import (
     ContextTypes,
     filters,
 )
-
-# Enable logging in Local UTC+7 (+07:00)
-LOCAL_TZ = timezone(timedelta(hours=7))
-logging.Formatter.converter = lambda *args: datetime.now(LOCAL_TZ).timetuple()
-logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
-)
-logger = logging.getLogger(__name__)
 
 # --- YOUR TELEGRAM BOT TOKEN ---
 BOT_TOKEN = os.environ["BOT_TOKEN"]

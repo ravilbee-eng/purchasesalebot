@@ -27,6 +27,7 @@ _KHMER_RUN_RE = re.compile(
 def _get_font_search_dirs() -> list[Path]:
     candidates: list[Path] = [
         LOCAL_FONTS_DIR,
+        Path.cwd() / "fonts",
         LINUX_CUSTOM_FONTS_DIR,
         Path("/usr/share/fonts"),
         Path("/usr/local/share/fonts"),
@@ -1718,10 +1719,27 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     if has_buffers:
         buf_hdr = pymupdf.Rect(left_x0, cur_y, left_x1, cur_y + 24)
         page.draw_rect(buf_hdr, color=_rgb(red_border_hex), fill=_rgb(red_hex), width=0.9, radius=0.15)
+        # Draw crisp vector warning icon so no external symbol font is needed
+        warn_cx = buf_hdr.x0 + 70
+        warn_cy = buf_hdr.y0 + 12.2
+        warn_pts = [
+            pymupdf.Point(warn_cx, warn_cy - 5.2),
+            pymupdf.Point(warn_cx - 5.5, warn_cy + 4.4),
+            pymupdf.Point(warn_cx + 5.5, warn_cy + 4.4),
+            pymupdf.Point(warn_cx, warn_cy - 5.2),
+        ]
+        page.draw_polyline(warn_pts, color=white, fill=_rgb("#FACC15"), width=0.9)
+        page.draw_line(
+            pymupdf.Point(warn_cx, warn_cy - 2.3),
+            pymupdf.Point(warn_cx, warn_cy + 1.1),
+            color=_rgb("#7F1D1D"),
+            width=1.2,
+        )
+        page.draw_circle(pymupdf.Point(warn_cx, warn_cy + 2.8), 0.7, color=_rgb("#7F1D1D"), fill=_rgb("#7F1D1D"))
         _draw_text(
             page,
-            pymupdf.Rect(buf_hdr.x0 + 8, buf_hdr.y0 + 5, buf_hdr.x1 - 8, buf_hdr.y1),
-            f"\u26a0\ufe0f  TOP {buf_label_n} BUFFERS",
+            pymupdf.Rect(buf_hdr.x0 + 16, buf_hdr.y0 + 5, buf_hdr.x1 - 4, buf_hdr.y1),
+            f"TOP {buf_label_n} BUFFERS",
             fontsize=8.6,
             fontfamily=fonts.bold_name,
             color_hex="#FFFFFF",
@@ -1839,7 +1857,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     )
 
     pdf_stream = BytesIO()
-    doc.subset_fonts()
+    # Keep full embedded TrueType font (cmap/GSUB/GPOS intact) so all PDF viewers recognize Khmer OS Siemreap
     doc.save(pdf_stream, garbage=4, deflate=True)
     doc.close()
     pdf_stream.seek(0)
