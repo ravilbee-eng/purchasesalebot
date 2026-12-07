@@ -1,5 +1,5 @@
 [phases.setup]
-nixPkgs = ["...", "fontconfig", "harfbuzz", "fribidi", "dejavu_fonts", "liberation_ttf"]
+nixPkgs = ["...", "fontconfig", "harfbuzz", "fribidi"]
 
 [phases.build]
 cmds = [
