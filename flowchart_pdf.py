@@ -801,6 +801,22 @@ def _draw_text(
     page.insert_htmlbox(rect, html, archive=FONT_ARCHIVE)
 
 
+def _draw_anchor_dot(
+    page: pymupdf.Page,
+    x: float,
+    y: float,
+    color: tuple[float, float, float],
+    radius: float=2.1,
+):
+    page.draw_circle(
+        pymupdf.Point(x, y),
+        radius,
+        color=_rgb("#FFFFFF"),
+        fill=color,
+        width=0.6,
+    )
+
+
 def _draw_arrowhead(
     page: pymupdf.Page,
     x: float,
@@ -808,12 +824,14 @@ def _draw_arrowhead(
     color: tuple[float, float, float],
     width: float,
 ):
-    arrow_len = 6.5
-    arrow_half_h = max(3.2, width * 1.4)
+    arrow_len = 6.2
+    arrow_half_h = max(3.0, width * 1.45)
+    notch_x = x - arrow_len * 0.78
     tip = pymupdf.Point(x, y)
     top = pymupdf.Point(x - arrow_len, y - arrow_half_h)
+    notch = pymupdf.Point(notch_x, y)
     bot = pymupdf.Point(x - arrow_len, y + arrow_half_h)
-    page.draw_polyline([top, tip, bot, top], color=color, fill=color, width=0.5)
+    page.draw_polyline([top, tip, bot, notch, top], color=color, fill=color, width=0.4)
 
 
 def _draw_flow_arrow(
@@ -827,7 +845,7 @@ def _draw_flow_arrow(
     turn_ratio: float=0.5,
 ):
     """Draws a clean orthogonal stepped arrow with slightly rounded corners."""
-    end_x = x2 - 5.0
+    end_x = x2 - 4.8
     dy = y2 - y1
 
     if abs(dy) < 2.0:
@@ -862,6 +880,7 @@ def _draw_flow_arrow(
         )
         page.draw_line(pymupdf.Point(mid_x + r, y2), pymupdf.Point(end_x, y2), color=color, width=width)
 
+    _draw_anchor_dot(page, x1, y1, color, radius=2.1)
     _draw_arrowhead(page, x2, y2, color, width)
 
 
@@ -885,7 +904,20 @@ def _draw_converging_bus(
     bus_x = src_x + (dst_x - src_x) * bus_ratio
     y_min = min(min(src_ys), dst_y)
     y_max = max(max(src_ys), dst_y)
+
+    if y_max - y_min < 2.0:
+        for sy in src_ys:
+            page.draw_line(pymupdf.Point(src_x, sy), pymupdf.Point(bus_x, sy), color=color, width=width)
+            _draw_anchor_dot(page, src_x, sy, color, radius=2.0)
+        page.draw_line(pymupdf.Point(bus_x, dst_y), pymupdf.Point(dst_x - 4.8, dst_y), color=color, width=width + 0.3)
+        _draw_arrowhead(page, dst_x, dst_y, color, width + 0.3)
+        return
+
     r = min(8.0, abs(bus_x - src_x) * 0.45, abs(dst_x - bus_x) * 0.45, (y_max - y_min) / 2.0)
+    dst_at_min = abs(dst_y - y_min) < 0.5
+    dst_at_max = abs(dst_y - y_max) < 0.5
+    src_at_min = any(abs(sy - y_min) < 0.5 for sy in src_ys)
+    src_at_max = any(abs(sy - y_max) < 0.5 for sy in src_ys)
 
     # Vertical collector spine
     if y_max - y_min > 2 * r:
@@ -897,7 +929,7 @@ def _draw_converging_bus(
         )
 
     for sy in src_ys:
-        if abs(sy - y_min) < 0.5:
+        if abs(sy - y_min) < 0.5 and not dst_at_min:
             page.draw_line(pymupdf.Point(src_x, sy), pymupdf.Point(bus_x - r, sy), color=color, width=width)
             page.draw_bezier(
                 pymupdf.Point(bus_x - r, sy),
@@ -907,7 +939,7 @@ def _draw_converging_bus(
                 color=color,
                 width=width,
             )
-        elif abs(sy - y_max) < 0.5:
+        elif abs(sy - y_max) < 0.5 and not dst_at_max:
             page.draw_line(pymupdf.Point(src_x, sy), pymupdf.Point(bus_x - r, sy), color=color, width=width)
             page.draw_bezier(
                 pymupdf.Point(bus_x - r, sy),
@@ -919,9 +951,10 @@ def _draw_converging_bus(
             )
         else:
             page.draw_line(pymupdf.Point(src_x, sy), pymupdf.Point(bus_x, sy), color=color, width=width)
+        _draw_anchor_dot(page, src_x, sy, color, radius=2.0)
 
-    # Single merged arrow into Company Hub (with rounded corner if dst_y is at spine extreme)
-    if abs(dst_y - y_min) < 0.5 and y_max - y_min > 2 * r:
+    # Single merged arrow into Company Hub
+    if dst_at_min and not src_at_min and y_max - y_min > 2 * r:
         page.draw_bezier(
             pymupdf.Point(bus_x, dst_y + r),
             pymupdf.Point(bus_x, dst_y),
@@ -930,8 +963,8 @@ def _draw_converging_bus(
             color=color,
             width=width + 0.3,
         )
-        page.draw_line(pymupdf.Point(bus_x + r, dst_y), pymupdf.Point(dst_x - 5.0, dst_y), color=color, width=width + 0.3)
-    elif abs(dst_y - y_max) < 0.5 and y_max - y_min > 2 * r:
+        page.draw_line(pymupdf.Point(bus_x + r, dst_y), pymupdf.Point(dst_x - 4.8, dst_y), color=color, width=width + 0.3)
+    elif dst_at_max and not src_at_max and y_max - y_min > 2 * r:
         page.draw_bezier(
             pymupdf.Point(bus_x, dst_y - r),
             pymupdf.Point(bus_x, dst_y),
@@ -940,9 +973,13 @@ def _draw_converging_bus(
             color=color,
             width=width + 0.3,
         )
-        page.draw_line(pymupdf.Point(bus_x + r, dst_y), pymupdf.Point(dst_x - 5.0, dst_y), color=color, width=width + 0.3)
+        page.draw_line(pymupdf.Point(bus_x + r, dst_y), pymupdf.Point(dst_x - 4.8, dst_y), color=color, width=width + 0.3)
     else:
-        page.draw_line(pymupdf.Point(bus_x, dst_y), pymupdf.Point(dst_x - 5.0, dst_y), color=color, width=width + 0.3)
+        page.draw_line(pymupdf.Point(bus_x, dst_y), pymupdf.Point(dst_x - 4.8, dst_y), color=color, width=width + 0.3)
+        if dst_at_min and src_at_min and y_max - y_min > 2 * r:
+            page.draw_line(pymupdf.Point(bus_x, dst_y), pymupdf.Point(bus_x, dst_y + r), color=color, width=width)
+        elif dst_at_max and src_at_max and y_max - y_min > 2 * r:
+            page.draw_line(pymupdf.Point(bus_x, dst_y), pymupdf.Point(bus_x, dst_y - r), color=color, width=width)
     _draw_arrowhead(page, dst_x, dst_y, color, width + 0.3)
 
 
@@ -965,10 +1002,49 @@ def _draw_diverging_bus(
     bus_x = (src_x + dst_x) / 2.0
     y_min = min(min(dst_ys), src_y)
     y_max = max(max(dst_ys), src_y)
-    r = min(8.0, abs(dst_x - bus_x) * 0.45, (y_max - y_min) / 2.0)
 
-    # Single trunk out of Company Hub
-    page.draw_line(pymupdf.Point(src_x, src_y), pymupdf.Point(bus_x, src_y), color=color, width=width + 0.3)
+    if y_max - y_min < 2.0:
+        page.draw_line(pymupdf.Point(src_x, src_y), pymupdf.Point(bus_x, src_y), color=color, width=width + 0.3)
+        _draw_anchor_dot(page, src_x, src_y, color, radius=2.2)
+        for dy in dst_ys:
+            page.draw_line(pymupdf.Point(bus_x, dy), pymupdf.Point(dst_x - 4.8, dy), color=color, width=width)
+            _draw_arrowhead(page, dst_x, dy, color, width)
+        return
+
+    r = min(8.0, abs(bus_x - src_x) * 0.45, abs(dst_x - bus_x) * 0.45, (y_max - y_min) / 2.0)
+    src_at_min = abs(src_y - y_min) < 0.5
+    src_at_max = abs(src_y - y_max) < 0.5
+    dst_at_min = any(abs(dy - y_min) < 0.5 for dy in dst_ys)
+    dst_at_max = any(abs(dy - y_max) < 0.5 for dy in dst_ys)
+
+    # Single trunk out of Company Hub (smoothly curved into spine if src_y is an extreme)
+    if src_at_min and not dst_at_min and y_max - y_min > 2 * r:
+        page.draw_line(pymupdf.Point(src_x, src_y), pymupdf.Point(bus_x - r, src_y), color=color, width=width + 0.3)
+        page.draw_bezier(
+            pymupdf.Point(bus_x - r, src_y),
+            pymupdf.Point(bus_x, src_y),
+            pymupdf.Point(bus_x, src_y),
+            pymupdf.Point(bus_x, src_y + r),
+            color=color,
+            width=width + 0.3,
+        )
+    elif src_at_max and not dst_at_max and y_max - y_min > 2 * r:
+        page.draw_line(pymupdf.Point(src_x, src_y), pymupdf.Point(bus_x - r, src_y), color=color, width=width + 0.3)
+        page.draw_bezier(
+            pymupdf.Point(bus_x - r, src_y),
+            pymupdf.Point(bus_x, src_y),
+            pymupdf.Point(bus_x, src_y),
+            pymupdf.Point(bus_x, src_y - r),
+            color=color,
+            width=width + 0.3,
+        )
+    else:
+        page.draw_line(pymupdf.Point(src_x, src_y), pymupdf.Point(bus_x, src_y), color=color, width=width + 0.3)
+        if src_at_min and dst_at_min and y_max - y_min > 2 * r:
+            page.draw_line(pymupdf.Point(bus_x, src_y), pymupdf.Point(bus_x, src_y + r), color=color, width=width)
+        elif src_at_max and dst_at_max and y_max - y_min > 2 * r:
+            page.draw_line(pymupdf.Point(bus_x, src_y), pymupdf.Point(bus_x, src_y - r), color=color, width=width)
+    _draw_anchor_dot(page, src_x, src_y, color, radius=2.2)
 
     # Vertical distributor spine
     if y_max - y_min > 2 * r:
@@ -980,7 +1056,7 @@ def _draw_diverging_bus(
         )
 
     for dy in dst_ys:
-        if abs(dy - y_min) < 0.5:
+        if abs(dy - y_min) < 0.5 and not src_at_min:
             page.draw_bezier(
                 pymupdf.Point(bus_x, dy + r),
                 pymupdf.Point(bus_x, dy),
@@ -989,8 +1065,8 @@ def _draw_diverging_bus(
                 color=color,
                 width=width,
             )
-            page.draw_line(pymupdf.Point(bus_x + r, dy), pymupdf.Point(dst_x - 5.0, dy), color=color, width=width)
-        elif abs(dy - y_max) < 0.5:
+            page.draw_line(pymupdf.Point(bus_x + r, dy), pymupdf.Point(dst_x - 4.8, dy), color=color, width=width)
+        elif abs(dy - y_max) < 0.5 and not src_at_max:
             page.draw_bezier(
                 pymupdf.Point(bus_x, dy - r),
                 pymupdf.Point(bus_x, dy),
@@ -999,9 +1075,9 @@ def _draw_diverging_bus(
                 color=color,
                 width=width,
             )
-            page.draw_line(pymupdf.Point(bus_x + r, dy), pymupdf.Point(dst_x - 5.0, dy), color=color, width=width)
+            page.draw_line(pymupdf.Point(bus_x + r, dy), pymupdf.Point(dst_x - 4.8, dy), color=color, width=width)
         else:
-            page.draw_line(pymupdf.Point(bus_x, dy), pymupdf.Point(dst_x - 5.0, dy), color=color, width=width)
+            page.draw_line(pymupdf.Point(bus_x, dy), pymupdf.Point(dst_x - 4.8, dy), color=color, width=width)
 
         _draw_arrowhead(page, dst_x, dy, color, width)
 
@@ -1741,7 +1817,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
             cur_y += sup_others_h + 8
 
         _draw_converging_bus(
-            page, left_x1 + 2, pur_ys, mid_x0 - 2, pur_arrow_y, blue_rgb, width=1.6, bus_ratio=0.35
+            page, left_x1 + 1.2, pur_ys, mid_x0 - 0.5, pur_arrow_y, blue_rgb, width=1.6, bus_ratio=0.35
         )
     elif not has_buffers:
         empty_rect = pymupdf.Rect(left_x0, 220, left_x1, 300)
@@ -1832,7 +1908,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
 
         # Red converging arrow to Total Purchase (only from buffer cards, not Total Buffers row)
         _draw_converging_bus(
-            page, left_x1 + 2, buf_ys, mid_x0 - 2, buf_arrow_y, red_rgb, width=1.4, bus_ratio=0.68
+            page, left_x1 + 1.2, buf_ys, mid_x0 - 0.5, buf_arrow_y, red_rgb, width=1.4, bus_ratio=0.68
         )
 
     # --- RIGHT SIDE: TOP 5 CUSTOMERS + FLOW ARROWS ---
@@ -1865,7 +1941,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
             )
             sal_ys.append(oy0 + cus_others_h / 2)
 
-        _draw_diverging_bus(page, mid_x1 + 2, sal_arrow_y, right_x0 - 2, sal_ys, green_rgb, width=1.6)
+        _draw_diverging_bus(page, mid_x1 + 1.5, sal_arrow_y, right_x0 - 0.5, sal_ys, green_rgb, width=1.6)
     else:
         empty_rect = pymupdf.Rect(right_x0, 220, right_x1, 300)
         page.draw_rect(empty_rect, color=_rgb("#CBD5E1"), fill=white, width=0.9, radius=0.1)
