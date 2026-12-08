@@ -1356,62 +1356,44 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         + net_h + gap_net_share + share_h + gap_share_tbl + tbl_h + gap_tbl_vat + vat_h + gap_vat_bot
     )
 
-    target_bottom = max(left_nat_bottom, right_nat_bottom, center_nat_bottom)
+    target_side_bottom = max(left_nat_bottom, right_nat_bottom, center_nat_bottom)
 
-    # Harmonize Left column spacing toward target_bottom
-    if left_nat_bottom < target_bottom and total_left_cards >= 2:
+    # Harmonize Left column spacing toward target_side_bottom
+    if left_nat_bottom < target_side_bottom and total_left_cards >= 2:
         if not has_buffers and n_sup_cards >= 2:
             sup_card_h, sup_card_gap = _fit_cards_to_target(
                 n_sup_cards, sup_card_h, sup_card_gap,
                 max_h=64.0 if n_sup_cards >= 3 else 62.0,
                 max_gap=20.0 if n_sup_cards >= 3 else 14.0,
                 base_bottom=left_nat_bottom,
-                target_bottom=target_bottom,
+                target_bottom=target_side_bottom,
             )
         elif has_buffers:
-            extra_l = target_bottom - left_nat_bottom
+            extra_l = target_side_bottom - left_nat_bottom
             sec_add = min(extra_l * 0.2, 10.0) if n_sup_cards > 0 else 0.0
             sup_buf_sec_gap += sec_add
             sup_card_h, sup_card_gap = _fit_cards_to_target(
                 total_left_cards, sup_card_h, sup_card_gap,
                 max_h=56.0, max_gap=12.0,
                 base_bottom=left_nat_bottom + sec_add,
-                target_bottom=target_bottom,
+                target_bottom=target_side_bottom,
             )
             buf_gap = sup_card_gap
     sup_others_h = sup_card_h
 
-    # Harmonize Right column spacing toward target_bottom
-    if right_nat_bottom < target_bottom and n_cus_cards >= 2:
+    # Harmonize Right column spacing toward target_side_bottom
+    if right_nat_bottom < target_side_bottom and n_cus_cards >= 2:
         cus_card_h, cus_card_gap = _fit_cards_to_target(
             n_cus_cards, cus_card_h, cus_card_gap,
             max_h=64.0 if n_cus_cards >= 3 else 62.0,
             max_gap=24.0 if n_cus_cards >= 4 else (18.0 if n_cus_cards == 3 else 14.0),
             base_bottom=right_nat_bottom,
-            target_bottom=target_bottom,
+            target_bottom=target_side_bottom,
         )
     cus_others_h = cus_card_h
 
-    # Distribute any remaining Center Hub vertical room evenly across inner hub gaps
-    hub_bottom = target_bottom
-    extra_hub = max(0.0, hub_bottom - center_nat_bottom)
-    if extra_hub > 0:
-        if display_years:
-            gap_banner_sal += extra_hub * 0.12
-            gap_sal_pur += extra_hub * 0.14
-            gap_pur_net += extra_hub * 0.14
-            gap_net_share += extra_hub * 0.12
-            gap_share_tbl += extra_hub * 0.14
-            gap_tbl_vat += extra_hub * 0.18
-            gap_vat_bot += extra_hub * 0.16
-        else:
-            gap_banner_sal += extra_hub * 0.15
-            gap_sal_pur += extra_hub * 0.18
-            gap_pur_net += extra_hub * 0.18
-            gap_net_share += extra_hub * 0.15
-            gap_tbl_vat += extra_hub * 0.17
-            gap_vat_bot += extra_hub * 0.17
-
+    # Keep Center Hub at its fixed natural size and spacing (no stretching)
+    hub_bottom = center_nat_bottom
     sal_y0 = start_y + banner_h + gap_banner_sal
     pur_y0 = sal_y0 + sal_h + gap_sal_pur
     net_y0 = pur_y0 + pur_h + gap_pur_net
@@ -1419,7 +1401,23 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     tbl_y0 = share_y0 + share_h + gap_share_tbl
     vat_y0 = (tbl_y0 + tbl_h + gap_tbl_vat) if display_years else (share_y0 + share_h + gap_tbl_vat)
 
-    page_h = max(540.0, target_bottom + 46.0)
+    left_actual_bottom = start_y + (
+        (n_sup_cards * sup_card_h + max(0, n_sup_cards - 1) * sup_card_gap)
+        if n_sup_cards > 0
+        else (80.0 if not has_buffers else 0.0)
+    ) + (
+        (sup_buf_sec_gap + buf_hdr_h + buf_hdr_gap
+         + n_buf_cards * sup_card_h + max(0, n_buf_cards - 1) * buf_gap
+         + buf_tot_gap + buf_tot_h)
+        if has_buffers else 0.0
+    )
+    right_actual_bottom = start_y + (
+        (n_cus_cards * cus_card_h + max(0, n_cus_cards - 1) * cus_card_gap)
+        if n_cus_cards > 0
+        else 80.0
+    )
+    content_bottom = max(left_actual_bottom, right_actual_bottom, hub_bottom)
+    page_h = max(540.0, content_bottom + 46.0)
 
     doc = pymupdf.open()
     page = doc.new_page(width=842, height=page_h)  # A4 Landscape width, dynamic height
