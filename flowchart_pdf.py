@@ -1119,6 +1119,9 @@ def _draw_entity_card(
         page.draw_rect(strip_rect, color=None, fill=accent, radius=0.4)
 
     is_compact = rect.height <= 52
+    extra_h = max(0.0, rect.height - 56.0)
+    mid_shift = extra_h * 0.28
+    desc_shift = extra_h * 0.52
 
     # Left rank badge strip
     badge_rect = (
@@ -1146,7 +1149,7 @@ def _draw_entity_card(
     name_rect = (
         pymupdf.Rect(rect.x0 + 34, rect.y0 + 3, rect.x1 - 6, rect.y0 + 19)
         if is_compact
-        else pymupdf.Rect(rect.x0 + 35, rect.y0 + 4, rect.x1 - 6, rect.y0 + 22)
+        else pymupdf.Rect(rect.x0 + 35, rect.y0 + 4 + extra_h * 0.08, rect.x1 - 6, rect.y0 + 22 + extra_h * 0.08)
     )
     _draw_text(
         page,
@@ -1170,7 +1173,7 @@ def _draw_entity_card(
     tin_rect = (
         pymupdf.Rect(rect.x0 + 34, rect.y0 + 16, rect.x0 + 142, rect.y0 + 27)
         if is_compact
-        else pymupdf.Rect(rect.x0 + 35, rect.y0 + 19, rect.x0 + 142, rect.y0 + 32)
+        else pymupdf.Rect(rect.x0 + 35, rect.y0 + 19 + mid_shift, rect.x0 + 142, rect.y0 + 32 + mid_shift)
     )
     _draw_text(
         page,
@@ -1186,7 +1189,7 @@ def _draw_entity_card(
     amt_rect = (
         pymupdf.Rect(rect.x0 + 132, rect.y0 + 16, rect.x1 - 7, rect.y0 + 27)
         if is_compact
-        else pymupdf.Rect(rect.x0 + 132, rect.y0 + 19, rect.x1 - 7, rect.y0 + 32)
+        else pymupdf.Rect(rect.x0 + 132, rect.y0 + 19 + mid_shift, rect.x1 - 7, rect.y0 + 32 + mid_shift)
     )
     _draw_text(
         page,
@@ -1205,7 +1208,7 @@ def _draw_entity_card(
     desc_rect = (
         pymupdf.Rect(rect.x0 + 34, rect.y0 + 27, rect.x1 - 8, rect.y0 + 40)
         if is_compact
-        else pymupdf.Rect(rect.x0 + 35, rect.y0 + 31, rect.x1 - 8, rect.y0 + 45)
+        else pymupdf.Rect(rect.x0 + 35, rect.y0 + 31 + desc_shift, rect.x1 - 8, rect.y0 + 45 + desc_shift)
     )
     _draw_text(
         page,
@@ -1220,8 +1223,8 @@ def _draw_entity_card(
     # Progress bar + Percentage right after the bar
     bar_x0 = rect.x0 + 8
     bar_x1 = rect.x1 - 40
-    bar_y0 = rect.y0 + (40 if is_compact else 46)
-    bar_y1 = rect.y0 + (43 if is_compact else 50)
+    bar_y0 = rect.y1 - (8.0 if is_compact else 10.0)
+    bar_y1 = bar_y0 + (3.0 if is_compact else 4.0)
     page.draw_rect(
         pymupdf.Rect(bar_x0, bar_y0, bar_x1, bar_y1),
         color=None,
@@ -1248,61 +1251,175 @@ def _draw_entity_card(
     )
 
 
+def _fit_cards_to_target(
+    n_cards: int,
+    base_h: float,
+    base_gap: float,
+    max_h: float,
+    max_gap: float,
+    base_bottom: float,
+    target_bottom: float,
+) -> tuple[float, float]:
+    """Smoothly scales card height and gap within visual limits to align column bottoms."""
+    if n_cards < 2 or target_bottom <= base_bottom:
+        return base_h, base_gap
+    extra = target_bottom - base_bottom
+    max_h_extra = n_cards * max(0.0, max_h - base_h)
+    h_extra = min(extra * 0.45, max_h_extra)
+    rem = extra - h_extra
+    max_g_extra = (n_cards - 1) * max(0.0, max_gap - base_gap)
+    g_extra = min(rem, max_g_extra)
+    # If gap hits cap and height still has room, let height absorb remainder
+    rem2 = rem - g_extra
+    if rem2 > 0 and h_extra < max_h_extra:
+        h_extra = min(max_h_extra, h_extra + rem2)
+    return base_h + h_extra / n_cards, base_gap + g_extra / (n_cards - 1)
+
+
 def generate_flowchart_pdf(summary: dict) -> BytesIO:
     """
     Renders a single-page Landscape vector PDF flowchart of the company's
     Purchase -> Company -> Sale summary with Top 5 Suppliers and Top 5 Customers.
-    Page height expands dynamically so all buffer enterprises and yearly rows fit cleanly.
+    All three columns (Left, Center, Right) dynamically balance height and spacing
+    based on the actual number of cards and yearly rows.
     """
     pur = summary["purchase"]
     sal = summary["sale"]
 
-    start_y = 120
+    start_y = 120.0
     buffers = pur.get("buffers", [])
     has_buffers = len(buffers) > 0
     sup_top_n = pur.get("top_n", 5)
     cus_top_n = sal.get("top_n", 5)
 
-    # Compact cards (48pt) when buffers/Top 7 active so Left & Right align cleanly; 56pt default
-    sup_card_h = 48 if has_buffers else 56
-    sup_card_gap = 5 if has_buffers else 9
-    sup_others_h = sup_card_h
-    buf_gap = 5
+    n_sup_cards = len(pur["top5"]) + (1 if pur["others_count"] > 0 else 0)
+    n_buf_cards = (len(buffers) + (1 if pur.get("buffers_others_count", 0) > 0 else 0)) if has_buffers else 0
+    total_left_cards = n_sup_cards + n_buf_cards
+    n_cus_cards = len(sal["top5"]) + (1 if sal["others_count"] > 0 else 0)
 
-    cus_card_h = 48 if (has_buffers or cus_top_n > 5) else 56
-    cus_card_gap = 6 if (has_buffers or cus_top_n > 5) else 9
-    cus_others_h = cus_card_h
-
-    # Pre-calculate column bottom Y so page height fits all data cleanly
-    if pur["top5"]:
-        left_bottom = start_y + len(pur["top5"]) * (sup_card_h + sup_card_gap)
-        if pur["others_count"] > 0:
-            left_bottom += sup_others_h + 8
+    # Adaptive base card sizing based on actual card count per column
+    if total_left_cards <= 6:
+        sup_card_h, sup_card_gap = 56.0, 9.0
+    elif total_left_cards <= 8:
+        sup_card_h, sup_card_gap = 52.0, 7.0
     else:
-        left_bottom = 300 if not has_buffers else start_y
+        sup_card_h, sup_card_gap = 48.0, 6.0
+    buf_gap = sup_card_gap
+    sup_buf_sec_gap = 10.0 if n_sup_cards > 0 else 0.0
+    buf_hdr_h, buf_hdr_gap = 24.0, 6.0
+    buf_tot_gap, buf_tot_h = 6.0, 24.0
 
-    if has_buffers:
-        left_bottom += 30 + len(buffers) * (sup_card_h + buf_gap) + 24 + 8
-        if pur.get("buffers_others_count", 0) > 0:
-            left_bottom += sup_card_h + buf_gap
-
-    if sal["top5"]:
-        right_bottom = start_y + len(sal["top5"]) * (cus_card_h + cus_card_gap)
-        if sal["others_count"] > 0:
-            right_bottom += cus_others_h + 8
+    if n_cus_cards <= 6:
+        cus_card_h, cus_card_gap = 56.0, 9.0
     else:
-        right_bottom = 300
+        cus_card_h, cus_card_gap = 50.0, 7.0
+
+    left_sup_h = (
+        n_sup_cards * sup_card_h + max(0, n_sup_cards - 1) * sup_card_gap
+        if n_sup_cards > 0
+        else (80.0 if not has_buffers else 0.0)
+    )
+    left_buf_h = (
+        sup_buf_sec_gap + buf_hdr_h + buf_hdr_gap
+        + n_buf_cards * sup_card_h + max(0, n_buf_cards - 1) * buf_gap
+        + buf_tot_gap + buf_tot_h
+    ) if has_buffers else 0.0
+    left_nat_bottom = start_y + left_sup_h + left_buf_h
+
+    right_nat_h = (
+        n_cus_cards * cus_card_h + max(0, n_cus_cards - 1) * cus_card_gap
+        if n_cus_cards > 0
+        else 80.0
+    )
+    right_nat_bottom = start_y + right_nat_h
 
     yearly_rows = summary.get("yearly_breakdown", [])
     display_years = yearly_rows[-10:] if len(yearly_rows) > 10 else yearly_rows
-    tbl_h = (28 + len(display_years) * 14) if display_years else 0
-    vat_h = 68 if has_buffers else 54
-    tbl_y0 = 390
-    vat_y0 = (tbl_y0 + tbl_h + 8) if display_years else 390
-    hub_bottom = vat_y0 + vat_h + 10
+    tbl_h = (28.0 + len(display_years) * 14.0) if display_years else 0.0
+    vat_h = 68.0 if has_buffers else 54.0
 
-    content_bottom = max(left_bottom, right_bottom, hub_bottom)
-    page_h = max(595, content_bottom + 48)
+    banner_h = 58.0
+    sal_h = 60.0
+    pur_h = 60.0
+    net_h = 44.0
+    share_h = 16.0
+    gap_banner_sal = 8.0
+    gap_sal_pur = 8.0
+    gap_pur_net = 8.0
+    gap_net_share = 6.0
+    gap_share_tbl = 6.0 if display_years else 0.0
+    gap_tbl_vat = 8.0 if display_years else 6.0
+    gap_vat_bot = 10.0
+
+    center_nat_bottom = (
+        start_y + banner_h + gap_banner_sal + sal_h + gap_sal_pur + pur_h + gap_pur_net
+        + net_h + gap_net_share + share_h + gap_share_tbl + tbl_h + gap_tbl_vat + vat_h + gap_vat_bot
+    )
+
+    target_bottom = max(left_nat_bottom, right_nat_bottom, center_nat_bottom)
+
+    # Harmonize Left column spacing toward target_bottom
+    if left_nat_bottom < target_bottom and total_left_cards >= 2:
+        if not has_buffers and n_sup_cards >= 2:
+            sup_card_h, sup_card_gap = _fit_cards_to_target(
+                n_sup_cards, sup_card_h, sup_card_gap,
+                max_h=64.0 if n_sup_cards >= 3 else 62.0,
+                max_gap=20.0 if n_sup_cards >= 3 else 14.0,
+                base_bottom=left_nat_bottom,
+                target_bottom=target_bottom,
+            )
+        elif has_buffers:
+            extra_l = target_bottom - left_nat_bottom
+            sec_add = min(extra_l * 0.2, 10.0) if n_sup_cards > 0 else 0.0
+            sup_buf_sec_gap += sec_add
+            sup_card_h, sup_card_gap = _fit_cards_to_target(
+                total_left_cards, sup_card_h, sup_card_gap,
+                max_h=56.0, max_gap=12.0,
+                base_bottom=left_nat_bottom + sec_add,
+                target_bottom=target_bottom,
+            )
+            buf_gap = sup_card_gap
+    sup_others_h = sup_card_h
+
+    # Harmonize Right column spacing toward target_bottom
+    if right_nat_bottom < target_bottom and n_cus_cards >= 2:
+        cus_card_h, cus_card_gap = _fit_cards_to_target(
+            n_cus_cards, cus_card_h, cus_card_gap,
+            max_h=64.0 if n_cus_cards >= 3 else 62.0,
+            max_gap=24.0 if n_cus_cards >= 4 else (18.0 if n_cus_cards == 3 else 14.0),
+            base_bottom=right_nat_bottom,
+            target_bottom=target_bottom,
+        )
+    cus_others_h = cus_card_h
+
+    # Distribute any remaining Center Hub vertical room evenly across inner hub gaps
+    hub_bottom = target_bottom
+    extra_hub = max(0.0, hub_bottom - center_nat_bottom)
+    if extra_hub > 0:
+        if display_years:
+            gap_banner_sal += extra_hub * 0.12
+            gap_sal_pur += extra_hub * 0.14
+            gap_pur_net += extra_hub * 0.14
+            gap_net_share += extra_hub * 0.12
+            gap_share_tbl += extra_hub * 0.14
+            gap_tbl_vat += extra_hub * 0.18
+            gap_vat_bot += extra_hub * 0.16
+        else:
+            gap_banner_sal += extra_hub * 0.15
+            gap_sal_pur += extra_hub * 0.18
+            gap_pur_net += extra_hub * 0.18
+            gap_net_share += extra_hub * 0.15
+            gap_tbl_vat += extra_hub * 0.17
+            gap_vat_bot += extra_hub * 0.17
+
+    sal_y0 = start_y + banner_h + gap_banner_sal
+    pur_y0 = sal_y0 + sal_h + gap_sal_pur
+    net_y0 = pur_y0 + pur_h + gap_pur_net
+    share_y0 = net_y0 + net_h + gap_net_share
+    tbl_y0 = share_y0 + share_h + gap_share_tbl
+    vat_y0 = (tbl_y0 + tbl_h + gap_tbl_vat) if display_years else (share_y0 + share_h + gap_tbl_vat)
+
+    page_h = max(540.0, target_bottom + 46.0)
 
     doc = pymupdf.open()
     page = doc.new_page(width=842, height=page_h)  # A4 Landscape width, dynamic height
@@ -1517,8 +1634,8 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
             align="center",
         )
 
-    # Metric 1 (TOP): Total Sale (Outflow) — center Y = 216.0
-    sal_box = pymupdf.Rect(mid_x0 + 12, 186, mid_x1 - 12, 246)
+    # Metric 1 (TOP): Total Sale (Outflow)
+    sal_box = pymupdf.Rect(mid_x0 + 12, sal_y0, mid_x1 - 12, sal_y0 + sal_h)
     page.draw_rect(sal_box, color=_rgb(green_border), fill=_rgb(green_soft), width=0.9, radius=0.1)
     page.draw_rect(pymupdf.Rect(sal_box.x0 + 0.6, sal_box.y0 + 6, sal_box.x0 + 3.0, sal_box.y1 - 6), color=None, fill=green_rgb, radius=0.4)
     _draw_text(
@@ -1551,8 +1668,8 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         align="left",
     )
 
-    # Metric 2 (MIDDLE): Total Purchase (Inflow) — center Y = 284.0
-    pur_box = pymupdf.Rect(mid_x0 + 12, 254, mid_x1 - 12, 314)
+    # Metric 2 (MIDDLE): Total Purchase (Inflow)
+    pur_box = pymupdf.Rect(mid_x0 + 12, pur_y0, mid_x1 - 12, pur_y0 + pur_h)
     page.draw_rect(pur_box, color=_rgb(blue_border), fill=_rgb(blue_soft), width=0.9, radius=0.1)
     page.draw_rect(pymupdf.Rect(pur_box.x0 + 0.6, pur_box.y0 + 6, pur_box.x0 + 3.0, pur_box.y1 - 6), color=None, fill=blue_rgb, radius=0.4)
     _draw_text(
@@ -1606,7 +1723,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         net_bg = _rgb("#FFF1F2")
         net_border = _rgb("#FDA4AF")
 
-    net_box = pymupdf.Rect(mid_x0 + 12, 322, mid_x1 - 12, 366)
+    net_box = pymupdf.Rect(mid_x0 + 12, net_y0, mid_x1 - 12, net_y0 + net_h)
     page.draw_rect(net_box, color=net_border, fill=net_bg, width=0.9, radius=0.1)
     page.draw_rect(pymupdf.Rect(net_box.x0 + 0.6, net_box.y0 + 5, net_box.x0 + 3.0, net_box.y1 - 5), color=None, fill=_rgb(net_accent_hex), radius=0.4)
     _draw_text(
@@ -1642,7 +1759,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         bold=True,
     )
 
-    # Top N Concentration line (evenly centered between net_box 366 and tbl_y0 390)
+    # Top N Concentration line
     top5_pur_share = sum(x["share"] for x in pur["top5"])
     top5_sal_share = sum(x["share"] for x in sal["top5"])
     if has_buffers:
@@ -1657,7 +1774,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         share_size = 7.2
     _draw_text(
         page,
-        pymupdf.Rect(mid_x0 + 12, 372, mid_x1 - 12, 386),
+        pymupdf.Rect(mid_x0 + 12, share_y0, mid_x1 - 12, share_y0 + share_h),
         share_label,
         fontsize=share_size,
         fontfamily=fonts.bold_name,
@@ -1779,26 +1896,29 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     red_border_hex = "#FCA5A5"
     red_rgb = _rgb(red_hex)
 
-    # Target Y coordinates inside Total Purchase box [254..314] (center = 284.0)
-    pur_arrow_y = 274.0
-    buf_arrow_y = 294.0
-    sal_arrow_y = 216.0  # Center Y of Total Sale box [186..246]
+    # Target Y coordinates aligned dynamically to Total Purchase & Total Sale boxes
+    if has_buffers:
+        pur_arrow_y = pur_box.y0 + pur_h * 0.34
+        buf_arrow_y = pur_box.y0 + pur_h * 0.68
+    else:
+        pur_arrow_y = (pur_box.y0 + pur_box.y1) / 2.0
+        buf_arrow_y = pur_arrow_y
+    sal_arrow_y = (sal_box.y0 + sal_box.y1) / 2.0
 
     cur_y = start_y
     if pur["top5"]:
         pur_ys = []
         for idx, item in enumerate(pur["top5"]):
-            y0 = start_y + idx * (sup_card_h + sup_card_gap)
-            rect = pymupdf.Rect(left_x0, y0, left_x1, y0 + sup_card_h)
+            rect = pymupdf.Rect(left_x0, cur_y, left_x1, cur_y + sup_card_h)
             _draw_entity_card(
                 page, fonts, rect, item, blue_hex, blue_soft, blue_border,
                 title_hex=blue_title_hex, name_hex="#000000",
             )
-            pur_ys.append(y0 + sup_card_h / 2)
-
-        cur_y = start_y + len(pur["top5"]) * (sup_card_h + sup_card_gap)
+            pur_ys.append(cur_y + sup_card_h / 2)
+            cur_y += sup_card_h + (sup_card_gap if idx < len(pur["top5"]) - 1 else 0.0)
 
         if pur["others_count"] > 0:
+            cur_y += sup_card_gap
             orect = pymupdf.Rect(left_x0, cur_y, left_x1, cur_y + sup_others_h)
             other_sup_item = {
                 "rank": "...",
@@ -1814,7 +1934,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
                 title_hex=blue_title_hex, name_hex="#000000", is_others=True,
             )
             pur_ys.append(cur_y + sup_others_h / 2)
-            cur_y += sup_others_h + 8
+            cur_y += sup_others_h
 
         _draw_converging_bus(
             page, left_x1 + 1.2, pur_ys, mid_x0 - 0.5, pur_arrow_y, blue_rgb, width=1.6, bus_ratio=0.35
@@ -1835,7 +1955,8 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
 
     # --- BUFFER (FAKE) ENTERPRISES SECTION ---
     if has_buffers:
-        buf_hdr = pymupdf.Rect(left_x0, cur_y, left_x1, cur_y + 24)
+        cur_y += sup_buf_sec_gap
+        buf_hdr = pymupdf.Rect(left_x0, cur_y, left_x1, cur_y + buf_hdr_h)
         page.draw_rect(buf_hdr, color=_rgb("#B91C1C"), fill=_rgb("#B91C1C"), width=0.9, radius=0.15)
         # Draw crisp vector warning icon so no external symbol font is needed
         warn_cx = buf_hdr.x0 + 70
@@ -1864,16 +1985,18 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
             align="center",
             bold=True,
         )
-        cur_y += 30
+        cur_y += buf_hdr_h + buf_hdr_gap
 
         buf_ys = []
-        for buf in buffers:
+        for b_i, buf in enumerate(buffers):
             brect = pymupdf.Rect(left_x0, cur_y, left_x1, cur_y + sup_card_h)
             _draw_entity_card(page, fonts, brect, buf, red_hex, red_soft, red_border_hex, title_hex=red_title_hex)
             buf_ys.append(cur_y + sup_card_h / 2)
-            cur_y += sup_card_h + buf_gap
+            cur_y += sup_card_h + (buf_gap if b_i < len(buffers) - 1 else 0.0)
 
         if pur.get("buffers_others_count", 0) > 0:
+            if buffers:
+                cur_y += buf_gap
             borect = pymupdf.Rect(left_x0, cur_y, left_x1, cur_y + sup_card_h)
             other_buf_item = {
                 "rank": "...",
@@ -1889,10 +2012,11 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
                 title_hex=red_title_hex, is_others=True,
             )
             buf_ys.append(cur_y + sup_card_h / 2)
-            cur_y += sup_card_h + buf_gap
+            cur_y += sup_card_h
 
+        cur_y += buf_tot_gap
         buf_inv_total = pur.get("buffers_total_inv", sum(b.get("inv_count", 0) for b in buffers))
-        tot_row = pymupdf.Rect(left_x0, cur_y, left_x1, cur_y + 24)
+        tot_row = pymupdf.Rect(left_x0, cur_y, left_x1, cur_y + buf_tot_h)
         page.draw_rect(tot_row, color=_rgb("#DC2626"), fill=_rgb("#FEE2E2"), width=0.85, radius=0.12)
         _draw_text(
             page,
@@ -1904,7 +2028,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
             align="center",
             bold=True,
         )
-        cur_y += 24
+        cur_y += buf_tot_h
 
         # Red converging arrow to Total Purchase (only from buffer cards, not Total Buffers row)
         _draw_converging_bus(
