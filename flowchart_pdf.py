@@ -1410,7 +1410,24 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         bold=True,
     )
 
-
+    # Center column header
+    page.draw_rect(
+        pymupdf.Rect(mid_x0, 82, mid_x1, 106),
+        color=slate_dark,
+        fill=slate_dark,
+        width=0.95,
+        radius=0.15,
+    )
+    _draw_text(
+        page,
+        pymupdf.Rect(mid_x0 + 8, 87, mid_x1 - 8, 106),
+        "COMPANY SUMMARY",
+        fontsize=8.8,
+        fontfamily=fonts.bold_name,
+        color_hex="#FFFFFF",
+        align="center",
+        bold=True,
+    )
 
     # Right column header
     page.draw_rect(
