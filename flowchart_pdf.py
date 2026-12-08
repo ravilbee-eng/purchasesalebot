@@ -1286,7 +1286,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     pur = summary["purchase"]
     sal = summary["sale"]
 
-    start_y = 120.0
+    start_y = 94.0
     buffers = pur.get("buffers", [])
     has_buffers = len(buffers) > 0
     sup_top_n = pur.get("top_n", 5)
@@ -1437,15 +1437,15 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     page.draw_rect(page.rect, color=None, fill=bg_page)
 
     # --- HEADER BANNER ---
-    header_rect = pymupdf.Rect(0, 0, 842, 66)
+    header_rect = pymupdf.Rect(0, 0, 842, 52)
     page.draw_rect(header_rect, color=None, fill=navy)
-    page.draw_rect(pymupdf.Rect(0, 63.5, 842, 66), color=None, fill=_rgb("#0284C7"))
+    page.draw_rect(pymupdf.Rect(0, 50, 842, 52), color=None, fill=_rgb("#0284C7"))
 
     _draw_text(
         page,
-        pymupdf.Rect(28, 12, 560, 40),
+        pymupdf.Rect(28, 7, 560, 31),
         "PURCHASE & SALE FLOWCHART SUMMARY",
-        fontsize=14.5,
+        fontsize=13.5,
         fontfamily=fonts.bold_name,
         color_hex="#FFFFFF",
         align="left",
@@ -1456,9 +1456,9 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     subtitle = f"{_truncate(summary['company_title'], 100)}   •   Period: {years_str}"
     _draw_text(
         page,
-        pymupdf.Rect(28, 37, 620, 60),
+        pymupdf.Rect(28, 28, 620, 48),
         subtitle,
-        fontsize=8.8,
+        fontsize=8.4,
         fontfamily=fonts.pick(subtitle),
         color_hex="#E2E8F0",
         align="left",
@@ -1480,10 +1480,10 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         top_badge_size = 8.4
     else:
         top_badge = "TOP 5 RANKING"
-        top_badge_size = 9.2
+        top_badge_size = 9.0
     _draw_text(
         page,
-        pymupdf.Rect(560, 15, 814, 35),
+        pymupdf.Rect(560, 9, 814, 28),
         top_badge,
         fontsize=top_badge_size,
         fontfamily=fonts.bold_name,
@@ -1493,9 +1493,9 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     )
     _draw_text(
         page,
-        pymupdf.Rect(620, 36, 814, 56),
+        pymupdf.Rect(560, 28, 814, 46),
         f"Generated: {gen_date}",
-        fontsize=7.8,
+        fontsize=7.6,
         fontfamily=fonts.reg_name,
         color_hex="#CBD5E1",
         align="right",
@@ -1505,10 +1505,11 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     left_x0, left_x1 = 24, 266
     mid_x0, mid_x1 = 316, 526
     right_x0, right_x1 = 576, 818
+    col_hdr_y0, col_hdr_y1 = 62, 84
 
     # Left column header
     page.draw_rect(
-        pymupdf.Rect(left_x0, 82, left_x1, 106),
+        pymupdf.Rect(left_x0, col_hdr_y0, left_x1, col_hdr_y1),
         color=_rgb(blue_border),
         fill=_rgb("#DBEAFE"),
         width=0.95,
@@ -1516,9 +1517,9 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     )
     _draw_text(
         page,
-        pymupdf.Rect(left_x0 + 8, 87, left_x1 - 8, 106),
+        pymupdf.Rect(left_x0 + 8, col_hdr_y0 + 4, left_x1 - 8, col_hdr_y1),
         f"TOP {sup_label_n} SUPPLIERS (PURCHASE)",
-        fontsize=8.8,
+        fontsize=8.6,
         fontfamily=fonts.bold_name,
         color_hex=blue_title_hex,
         align="center",
@@ -1527,7 +1528,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
 
     # Center column header
     page.draw_rect(
-        pymupdf.Rect(mid_x0, 82, mid_x1, 106),
+        pymupdf.Rect(mid_x0, col_hdr_y0, mid_x1, col_hdr_y1),
         color=slate_dark,
         fill=slate_dark,
         width=0.95,
@@ -1535,9 +1536,9 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     )
     _draw_text(
         page,
-        pymupdf.Rect(mid_x0 + 8, 87, mid_x1 - 8, 106),
+        pymupdf.Rect(mid_x0 + 8, col_hdr_y0 + 4, mid_x1 - 8, col_hdr_y1),
         "COMPANY SUMMARY",
-        fontsize=8.8,
+        fontsize=8.6,
         fontfamily=fonts.bold_name,
         color_hex="#FFFFFF",
         align="center",
@@ -1546,7 +1547,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
 
     # Right column header
     page.draw_rect(
-        pymupdf.Rect(right_x0, 82, right_x1, 106),
+        pymupdf.Rect(right_x0, col_hdr_y0, right_x1, col_hdr_y1),
         color=_rgb(green_border),
         fill=_rgb("#D1FAE5"),
         width=0.95,
@@ -1554,9 +1555,9 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     )
     _draw_text(
         page,
-        pymupdf.Rect(right_x0 + 8, 87, right_x1 - 8, 106),
+        pymupdf.Rect(right_x0 + 8, col_hdr_y0 + 4, right_x1 - 8, col_hdr_y1),
         f"TOP {cus_label_n} CUSTOMERS (SALE)",
-        fontsize=8.8,
+        fontsize=8.6,
         fontfamily=fonts.bold_name,
         color_hex=green_title_hex,
         align="center",
@@ -1564,7 +1565,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     )
 
     # --- CENTER COMPANY HUB ---
-    hub_rect = pymupdf.Rect(mid_x0, 120, mid_x1, hub_bottom)
+    hub_rect = pymupdf.Rect(mid_x0, start_y, mid_x1, hub_bottom)
     page.draw_rect(
         pymupdf.Rect(hub_rect.x0 + 1.5, hub_rect.y0 + 1.8, hub_rect.x1 + 1.5, hub_rect.y1 + 1.8),
         color=None,
@@ -1574,17 +1575,17 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     page.draw_rect(hub_rect, color=_rgb("#CBD5E1"), fill=white, width=1.1, radius=0.05)
 
     # Hub top banner (taller to fit full company name)
-    hub_banner = pymupdf.Rect(mid_x0, 120, mid_x1, 178)
+    hub_banner = pymupdf.Rect(mid_x0, start_y, mid_x1, start_y + banner_h)
     page.draw_rect(hub_banner, color=None, fill=slate_dark, radius=0.05)
     # Square off bottom corners of banner
-    page.draw_rect(pymupdf.Rect(mid_x0, 164, mid_x1, 178), color=None, fill=slate_dark)
+    page.draw_rect(pymupdf.Rect(mid_x0, start_y + banner_h - 14, mid_x1, start_y + banner_h), color=None, fill=slate_dark)
 
     comp_label = summary["company_title"]  # full name, no truncation
     comp_tin = summary.get("company_tin", "")
     if comp_tin:
         _draw_text(
             page,
-            pymupdf.Rect(mid_x0 + 8, 123, mid_x1 - 8, 150),
+            pymupdf.Rect(mid_x0 + 8, start_y + 3, mid_x1 - 8, start_y + 30),
             comp_label,
             fontsize=8.6,
             fontfamily=fonts.pick(comp_label, bold=True),
@@ -1594,7 +1595,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         )
         _draw_text(
             page,
-            pymupdf.Rect(mid_x0 + 8, 149, mid_x1 - 8, 163),
+            pymupdf.Rect(mid_x0 + 8, start_y + 29, mid_x1 - 8, start_y + 43),
             f"TIN: {comp_tin}",
             fontsize=7.6,
             fontfamily=fonts.bold_name,
@@ -1604,7 +1605,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         )
         _draw_text(
             page,
-            pymupdf.Rect(mid_x0 + 8, 163, mid_x1 - 8, 176),
+            pymupdf.Rect(mid_x0 + 8, start_y + 43, mid_x1 - 8, start_y + 56),
             f"Period: {years_str}",
             fontsize=7.4,
             fontfamily=fonts.reg_name,
@@ -1614,7 +1615,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
     else:
         _draw_text(
             page,
-            pymupdf.Rect(mid_x0 + 8, 125, mid_x1 - 8, 162),
+            pymupdf.Rect(mid_x0 + 8, start_y + 5, mid_x1 - 8, start_y + 42),
             comp_label,
             fontsize=9,
             fontfamily=fonts.pick(comp_label, bold=True),
@@ -1624,7 +1625,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         )
         _draw_text(
             page,
-            pymupdf.Rect(mid_x0 + 8, 162, mid_x1 - 8, 177),
+            pymupdf.Rect(mid_x0 + 8, start_y + 42, mid_x1 - 8, start_y + 57),
             f"Period: {years_str}",
             fontsize=8,
             fontfamily=fonts.reg_name,
