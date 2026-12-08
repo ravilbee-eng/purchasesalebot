@@ -1,11 +1,16 @@
 import os
+import re
+import json
+import html as html_lib
 import asyncio
 import shutil
 import zipfile
 import tempfile
+import threading
 import logging
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+from pathlib import Path
 import pandas as pd
 import openpyxl
 from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
@@ -39,6 +44,232 @@ from telegram.ext import (
 
 # --- YOUR TELEGRAM BOT TOKEN ---
 BOT_TOKEN = os.environ["BOT_TOKEN"]
+
+# --- ACCESS CONTROL & PERSISTENCE ---
+
+
+def _parse_id_set(raw: str | None) -> set[int]:
+    ids: set[int] = set()
+    if not raw:
+        return ids
+    for token in re.split(r"[\s,;]+", raw.strip()):
+        if not token:
+            continue
+        try:
+            ids.add(int(token))
+        except ValueError:
+            logger.warning("Ignoring non-numeric user ID in env config: %r", token)
+    return ids
+
+
+ADMIN_USER_IDS: set[int] = (
+    _parse_id_set(os.environ.get("ADMIN_USER_ID"))
+    | _parse_id_set(os.environ.get("ADMIN_USER_IDS"))
+)
+ALLOWED_ENV_USER_IDS: set[int] = _parse_id_set(os.environ.get("ALLOWED_USER_IDS"))
+
+
+def _resolve_approved_users_file() -> Path:
+    explicit = os.environ.get("APPROVED_USERS_PATH", "").strip()
+    if explicit:
+        return Path(explicit)
+    volume_dir = (
+        os.environ.get("RAILWAY_VOLUME_MOUNT_PATH", "").strip()
+        or os.environ.get("DATA_DIR", "").strip()
+    )
+    if volume_dir:
+        return Path(volume_dir) / "approved_users.json"
+    return Path(__file__).resolve().parent / "approved_users.json"
+
+
+APPROVED_USERS_FILE: Path = _resolve_approved_users_file()
+_ACCESS_LOCK = threading.Lock()
+
+if not ADMIN_USER_IDS:
+    logger.warning(
+        "ADMIN_USER_ID / ADMIN_USER_IDS is not set; unknown users cannot be forwarded for approval."
+    )
+logger.info(
+    "Access control initialized | admins=%s | pre_allowed=%s | store=%s",
+    sorted(ADMIN_USER_IDS),
+    sorted(ALLOWED_ENV_USER_IDS),
+    APPROVED_USERS_FILE,
+)
+
+
+def _empty_access_store() -> dict:
+    return {"approved": {}, "denied": {}, "pending": {}}
+
+
+def _load_access_store() -> dict:
+    if not APPROVED_USERS_FILE.exists():
+        return _empty_access_store()
+    try:
+        raw = json.loads(APPROVED_USERS_FILE.read_text(encoding="utf-8"))
+    except Exception as exc:
+        logger.warning("Failed to read %s (%s); using empty store.", APPROVED_USERS_FILE, exc)
+        return _empty_access_store()
+
+    # Support legacy plain-list format [123, 456] as well as structured dict
+    if isinstance(raw, list):
+        store = _empty_access_store()
+        for item in raw:
+            try:
+                uid = int(item)
+                store["approved"][str(uid)] = {"user_id": uid}
+            except (TypeError, ValueError):
+                continue
+        return store
+
+    if not isinstance(raw, dict):
+        return _empty_access_store()
+
+    store = _empty_access_store()
+    for section in ("approved", "denied", "pending"):
+        val = raw.get(section)
+        if isinstance(val, dict):
+            store[section] = dict(val)
+        elif isinstance(val, list):
+            for item in val:
+                try:
+                    uid = int(item)
+                    store[section][str(uid)] = {"user_id": uid}
+                except (TypeError, ValueError):
+                    continue
+    return store
+
+
+def _save_access_store(store: dict) -> None:
+    APPROVED_USERS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(store, indent=2, ensure_ascii=False)
+    fd, tmp_path = tempfile.mkstemp(
+        prefix="approved_users_", suffix=".tmp", dir=str(APPROVED_USERS_FILE.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+        os.replace(tmp_path, APPROVED_USERS_FILE)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+
+
+def is_admin(user_id: int | None) -> bool:
+    return user_id is not None and user_id in ADMIN_USER_IDS
+
+
+def is_authorized_user(user_id: int | None) -> bool:
+    if user_id is None:
+        return False
+    if user_id in ADMIN_USER_IDS or user_id in ALLOWED_ENV_USER_IDS:
+        return True
+    with _ACCESS_LOCK:
+        store = _load_access_store()
+        return str(user_id) in store["approved"]
+
+
+def get_user_access_status(user_id: int) -> str:
+    if is_admin(user_id):
+        return "admin"
+    if user_id in ALLOWED_ENV_USER_IDS:
+        return "approved"
+    with _ACCESS_LOCK:
+        store = _load_access_store()
+        key = str(user_id)
+        if key in store["approved"]:
+            return "approved"
+        if key in store["denied"]:
+            return "denied"
+        if key in store["pending"]:
+            return "pending"
+    return "unknown"
+
+
+def _user_meta(user) -> dict:
+    full_name = " ".join(p for p in (getattr(user, "first_name", "") or "", getattr(user, "last_name", "") or "") if p).strip()
+    return {
+        "user_id": user.id,
+        "username": getattr(user, "username", "") or "",
+        "full_name": full_name or getattr(user, "full_name", "") or f"User {user.id}",
+    }
+
+
+def record_pending_request(user) -> tuple[bool, dict]:
+    key = str(user.id)
+    now_str = datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    meta = _user_meta(user)
+    meta["requested_at"] = now_str
+    with _ACCESS_LOCK:
+        store = _load_access_store()
+        if key in store["pending"]:
+            return False, store["pending"][key]
+        store["pending"][key] = meta
+        _save_access_store(store)
+        return True, meta
+
+
+def clear_pending_request(user_id: int) -> None:
+    key = str(user_id)
+    with _ACCESS_LOCK:
+        store = _load_access_store()
+        if key in store["pending"]:
+            store["pending"].pop(key, None)
+            _save_access_store(store)
+
+
+def approve_user(user_id: int, admin_id: int) -> dict:
+    key = str(user_id)
+    now_str = datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    with _ACCESS_LOCK:
+        store = _load_access_store()
+        existing = store["pending"].pop(key, None) or store["denied"].pop(key, None) or store["approved"].get(key) or {}
+        entry = {
+            "user_id": user_id,
+            "username": existing.get("username", ""),
+            "full_name": existing.get("full_name", f"User {user_id}"),
+            "approved_at": now_str,
+            "approved_by": admin_id,
+        }
+        store["approved"][key] = entry
+        _save_access_store(store)
+        return entry
+
+
+def deny_user(user_id: int, admin_id: int) -> dict:
+    key = str(user_id)
+    now_str = datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    with _ACCESS_LOCK:
+        store = _load_access_store()
+        existing = store["pending"].pop(key, None) or store["approved"].pop(key, None) or store["denied"].get(key) or {}
+        entry = {
+            "user_id": user_id,
+            "username": existing.get("username", ""),
+            "full_name": existing.get("full_name", f"User {user_id}"),
+            "denied_at": now_str,
+            "denied_by": admin_id,
+        }
+        store["denied"][key] = entry
+        _save_access_store(store)
+        return entry
+
+
+def revoke_user(user_id: int, admin_id: int) -> dict:
+    key = str(user_id)
+    now_str = datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    with _ACCESS_LOCK:
+        store = _load_access_store()
+        existing = store["approved"].pop(key, None) or store["pending"].pop(key, None) or {}
+        entry = {
+            "user_id": user_id,
+            "username": existing.get("username", ""),
+            "full_name": existing.get("full_name", f"User {user_id}"),
+            "revoked_at": now_str,
+            "revoked_by": admin_id,
+        }
+        _save_access_store(store)
+        return entry
+
 
 EXCEL_EXTENSIONS = (".xls", ".xlsx", ".xlsm")
 
@@ -742,7 +973,127 @@ def get_action_keyboard(
     return InlineKeyboardMarkup(keyboard)
 
 
+def _build_access_keyboard(user_id: int, status: str) -> InlineKeyboardMarkup:
+    if status == "pending":
+        return InlineKeyboardMarkup([[
+            InlineKeyboardButton("✅ Approve", callback_data=f"access_approve:{user_id}"),
+            InlineKeyboardButton("❌ Deny", callback_data=f"access_deny:{user_id}"),
+        ]])
+    if status == "approved":
+        return InlineKeyboardMarkup([[
+            InlineKeyboardButton("🚫 Revoke Access", callback_data=f"access_revoke:{user_id}"),
+        ]])
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("✅ Approve", callback_data=f"access_approve:{user_id}"),
+    ]])
+
+
+def _format_user_card_html(
+    header: str,
+    user_id: int,
+    full_name: str,
+    username: str,
+    timestamp_label: str,
+    timestamp_val: str,
+    actor_line: str = "",
+) -> str:
+    safe_name = html_lib.escape(full_name or f"User {user_id}")
+    uname_display = f"@{html_lib.escape(username)}" if username else "—"
+    lines = [
+        header,
+        "",
+        f"• <b>Name:</b> {safe_name}",
+        f"• <b>Username:</b> {uname_display}",
+        f"• <b>User ID:</b> <code>{user_id}</code>",
+        f"• <b>{html_lib.escape(timestamp_label)}:</b> {html_lib.escape(timestamp_val)} (+07:00)",
+    ]
+    if actor_line:
+        lines.append(actor_line)
+    return "\n".join(lines)
+
+
+async def _require_authorized(update: Update) -> bool:
+    user = update.effective_user
+    if user and is_authorized_user(user.id):
+        return True
+    if update.message:
+        await update.message.reply_text(
+            "🔒 You are not authorized to use this bot. Send /start to request access."
+        )
+    return False
+
+
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not user:
+        return
+
+    if not is_authorized_user(user.id):
+        status = get_user_access_status(user.id)
+        if status == "denied":
+            await update.message.reply_text(
+                "⛔ Your access request was denied by the administrator."
+            )
+            return
+
+        if status == "pending":
+            await update.message.reply_text(
+                f"⏳ Your access request is already pending approval.\n"
+                f"Your User ID: <code>{user.id}</code>",
+                parse_mode="HTML",
+            )
+            return
+
+        if not ADMIN_USER_IDS:
+            await update.message.reply_text(
+                f"🔒 Access is restricted and no administrator is configured yet "
+                f"(<code>ADMIN_USER_ID</code> env var).\n"
+                f"Your Telegram User ID: <code>{user.id}</code>",
+                parse_mode="HTML",
+            )
+            return
+
+        is_new, meta = record_pending_request(user)
+        if is_new:
+            card_html = _format_user_card_html(
+                "🔔 <b>New Bot Access Request</b>",
+                user_id=user.id,
+                full_name=meta["full_name"],
+                username=meta["username"],
+                timestamp_label="Requested at",
+                timestamp_val=meta["requested_at"],
+            )
+            kb = _build_access_keyboard(user.id, "pending")
+            delivered = 0
+            for admin_id in sorted(ADMIN_USER_IDS):
+                try:
+                    await context.bot.send_message(
+                        chat_id=admin_id,
+                        text=card_html,
+                        parse_mode="HTML",
+                        reply_markup=kb,
+                    )
+                    delivered += 1
+                except Exception as exc:
+                    logger.warning("Failed to forward access request to admin %s: %s", admin_id, exc)
+
+            if delivered == 0:
+                clear_pending_request(user.id)
+                await update.message.reply_text(
+                    "⚠️ Could not deliver your access request to the administrator right now. "
+                    "Please try again later."
+                )
+                return
+
+        await update.message.reply_text(
+            f"🔒 This bot is restricted to approved users.\n\n"
+            f"📩 Your access request has been sent to the administrator for approval. "
+            f"You will be notified once reviewed.\n"
+            f"Your User ID: <code>{user.id}</code>",
+            parse_mode="HTML",
+        )
+        return
+
     get_user_session(context)
     welcome_text = (
         "📊 *PURCHASE & SALE Excel Merger Bot*\n\n"
@@ -754,6 +1105,13 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• /list — View currently queued files\n"
         "• /clear — Clear all queued files"
     )
+    if is_admin(user.id):
+        welcome_text += (
+            "\n\n*Admin Commands:*\n"
+            "• /users — View approved & pending users\n"
+            "• /approve `<user_id>` — Approve a User ID\n"
+            "• /revoke `<user_id>` — Revoke a User ID"
+        )
     await update.message.reply_text(welcome_text, parse_mode="Markdown")
 
 
@@ -830,6 +1188,8 @@ def _schedule_batch_reply(
 
 
 async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_authorized(update):
+        return
     session = get_user_session(context)
     chat_id = update.effective_chat.id
     doc = update.message.document
@@ -911,6 +1271,8 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def list_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_authorized(update):
+        return
     session = get_user_session(context)
     files = session["files"]
     if not files:
@@ -930,6 +1292,8 @@ async def list_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def clear_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_authorized(update):
+        return
     cleanup_user_session(context)
     await update.message.reply_text("🗑️ All queued files cleared.")
 
@@ -985,6 +1349,8 @@ async def execute_merge(chat_id: int, context: ContextTypes.DEFAULT_TYPE, status
 
 
 async def merge_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_authorized(update):
+        return
     status_msg = await update.message.reply_text("⏳ Preparing merge...")
     await execute_merge(update.effective_chat.id, context, status_msg)
 
@@ -1064,12 +1430,232 @@ async def execute_flowchart(chat_id: int, context: ContextTypes.DEFAULT_TYPE, st
 
 
 async def flowchart_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_authorized(update):
+        return
     status_msg = await update.message.reply_text("⏳ Preparing Flowchart PDF...")
     await execute_flowchart(update.effective_chat.id, context, status_msg)
 
 
+async def users_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not user or not is_admin(user.id):
+        await update.message.reply_text("⛔ Admin only command.")
+        return
+
+    with _ACCESS_LOCK:
+        store = _load_access_store()
+
+    approved = store["approved"]
+    pending = store["pending"]
+    lines = [
+        f"👥 <b>Bot Access Manager</b>",
+        f"• <b>Admins:</b> {', '.join(f'<code>{a}</code>' for a in sorted(ADMIN_USER_IDS)) or '—'}",
+        f"• <b>Store:</b> <code>{html_lib.escape(str(APPROVED_USERS_FILE))}</code>",
+        "",
+        f"<b>Approved Users ({len(approved)}):</b>",
+    ]
+    buttons: list[list[InlineKeyboardButton]] = []
+    if approved:
+        for uid_str, info in approved.items():
+            uname = f"@{html_lib.escape(info['username'])}" if info.get("username") else "—"
+            fname = html_lib.escape(info.get("full_name") or f"User {uid_str}")
+            lines.append(f"  ✅ {fname} ({uname}) — <code>{uid_str}</code>")
+            buttons.append([
+                InlineKeyboardButton(f"🚫 Revoke {info.get('full_name') or uid_str}", callback_data=f"access_revoke:{uid_str}")
+            ])
+    else:
+        lines.append("  <i>None yet</i>")
+
+    lines.append(f"\n<b>Pending Requests ({len(pending)}):</b>")
+    if pending:
+        for uid_str, info in pending.items():
+            uname = f"@{html_lib.escape(info['username'])}" if info.get("username") else "—"
+            fname = html_lib.escape(info.get("full_name") or f"User {uid_str}")
+            lines.append(f"  ⏳ {fname} ({uname}) — <code>{uid_str}</code>")
+            buttons.append([
+                InlineKeyboardButton(f"✅ Approve {uid_str}", callback_data=f"access_approve:{uid_str}"),
+                InlineKeyboardButton(f"❌ Deny {uid_str}", callback_data=f"access_deny:{uid_str}"),
+            ])
+    else:
+        lines.append("  <i>None</i>")
+
+    await update.message.reply_text(
+        "\n".join(lines),
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(buttons) if buttons else None,
+    )
+
+
+async def approve_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not user or not is_admin(user.id):
+        await update.message.reply_text("⛔ Admin only command.")
+        return
+    if not context.args:
+        await update.message.reply_text("Usage: /approve <user_id>")
+        return
+    try:
+        target_id = int(context.args[0])
+    except ValueError:
+        await update.message.reply_text("❌ Invalid numeric User ID.")
+        return
+
+    entry = approve_user(target_id, user.id)
+    await update.message.reply_text(
+        f"✅ Approved User ID <code>{target_id}</code> ({html_lib.escape(entry.get('full_name', ''))}).",
+        parse_mode="HTML",
+    )
+    try:
+        await context.bot.send_message(
+            chat_id=target_id,
+            text="✅ <b>Access Approved!</b>\nYou can now use the bot. Send /start to view instructions.",
+            parse_mode="HTML",
+        )
+    except Exception as exc:
+        logger.info("Could not notify approved user %s: %s", target_id, exc)
+
+
+async def revoke_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not user or not is_admin(user.id):
+        await update.message.reply_text("⛔ Admin only command.")
+        return
+    if not context.args:
+        await update.message.reply_text("Usage: /revoke <user_id>")
+        return
+    try:
+        target_id = int(context.args[0])
+    except ValueError:
+        await update.message.reply_text("❌ Invalid numeric User ID.")
+        return
+    if is_admin(target_id):
+        await update.message.reply_text("⚠️ Cannot revoke an administrator configured in ADMIN_USER_ID.")
+        return
+
+    revoke_user(target_id, user.id)
+    await update.message.reply_text(
+        f"🚫 Revoked access for User ID <code>{target_id}</code>.",
+        parse_mode="HTML",
+    )
+    try:
+        await context.bot.send_message(
+            chat_id=target_id,
+            text="🚫 Your access to this bot has been revoked by the administrator.",
+        )
+    except Exception as exc:
+        logger.info("Could not notify revoked user %s: %s", target_id, exc)
+
+
+async def _handle_access_callback(query, context: ContextTypes.DEFAULT_TYPE):
+    actor = query.from_user
+    if not actor or not is_admin(actor.id):
+        await query.answer("⛔ Admin only.", show_alert=True)
+        return
+
+    action, _, raw_id = query.data.partition(":")
+    try:
+        target_id = int(raw_id)
+    except ValueError:
+        await query.answer("❌ Invalid user ID.", show_alert=True)
+        return
+
+    actor_name = html_lib.escape(_user_meta(actor)["full_name"])
+
+    if action == "access_approve":
+        entry = approve_user(target_id, actor.id)
+        updated_html = _format_user_card_html(
+            "✅ <b>Access Approved</b>",
+            user_id=target_id,
+            full_name=entry.get("full_name", ""),
+            username=entry.get("username", ""),
+            timestamp_label="Approved at",
+            timestamp_val=entry["approved_at"],
+            actor_line=f"• <b>Approved by:</b> {actor_name} (<code>{actor.id}</code>)",
+        )
+        await query.edit_message_text(
+            updated_html,
+            parse_mode="HTML",
+            reply_markup=_build_access_keyboard(target_id, "approved"),
+        )
+        await query.answer(f"✅ Approved {target_id}")
+        try:
+            await context.bot.send_message(
+                chat_id=target_id,
+                text=(
+                    "✅ <b>Access Approved!</b>\n"
+                    "You can now use the bot. Send /start to view instructions or upload your Excel/ZIP files."
+                ),
+                parse_mode="HTML",
+            )
+        except Exception as exc:
+            logger.info("Could not notify approved user %s: %s", target_id, exc)
+
+    elif action == "access_deny":
+        entry = deny_user(target_id, actor.id)
+        updated_html = _format_user_card_html(
+            "❌ <b>Access Denied</b>",
+            user_id=target_id,
+            full_name=entry.get("full_name", ""),
+            username=entry.get("username", ""),
+            timestamp_label="Denied at",
+            timestamp_val=entry["denied_at"],
+            actor_line=f"• <b>Denied by:</b> {actor_name} (<code>{actor.id}</code>)",
+        )
+        await query.edit_message_text(
+            updated_html,
+            parse_mode="HTML",
+            reply_markup=_build_access_keyboard(target_id, "denied"),
+        )
+        await query.answer(f"❌ Denied {target_id}")
+        try:
+            await context.bot.send_message(
+                chat_id=target_id,
+                text="⛔ <b>Access Denied</b>\nYour request to use this bot was declined by the administrator.",
+                parse_mode="HTML",
+            )
+        except Exception as exc:
+            logger.info("Could not notify denied user %s: %s", target_id, exc)
+
+    elif action == "access_revoke":
+        if is_admin(target_id):
+            await query.answer("⚠️ Cannot revoke an admin.", show_alert=True)
+            return
+        entry = revoke_user(target_id, actor.id)
+        updated_html = _format_user_card_html(
+            "🚫 <b>Access Revoked</b>",
+            user_id=target_id,
+            full_name=entry.get("full_name", ""),
+            username=entry.get("username", ""),
+            timestamp_label="Revoked at",
+            timestamp_val=entry["revoked_at"],
+            actor_line=f"• <b>Revoked by:</b> {actor_name} (<code>{actor.id}</code>)",
+        )
+        await query.edit_message_text(
+            updated_html,
+            parse_mode="HTML",
+            reply_markup=_build_access_keyboard(target_id, "revoked"),
+        )
+        await query.answer(f"🚫 Revoked {target_id}")
+        try:
+            await context.bot.send_message(
+                chat_id=target_id,
+                text="🚫 Your access to this bot has been revoked by the administrator.",
+            )
+        except Exception as exc:
+            logger.info("Could not notify revoked user %s: %s", target_id, exc)
+
+
 async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
+    if query.data and query.data.startswith("access_"):
+        await _handle_access_callback(query, context)
+        return
+
+    user = query.from_user
+    if not user or not is_authorized_user(user.id):
+        await query.answer("🔒 Unauthorized. Send /start to request access.", show_alert=True)
+        return
+
     await query.answer()
     session = get_user_session(context)
 
@@ -1146,6 +1732,9 @@ def main():
     app.add_handler(CommandHandler("clear", clear_command))
     app.add_handler(CommandHandler("merge", merge_command))
     app.add_handler(CommandHandler("flowchart", flowchart_command))
+    app.add_handler(CommandHandler("users", users_command))
+    app.add_handler(CommandHandler("approve", approve_command))
+    app.add_handler(CommandHandler("revoke", revoke_command))
     app.add_handler(MessageHandler(filters.Document.ALL, handle_document))
     app.add_handler(CallbackQueryHandler(button_callback))
 
