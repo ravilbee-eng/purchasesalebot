@@ -1015,6 +1015,7 @@ def _draw_entity_card(
     soft_bg_hex: str,
     border_hex: str,
     title_hex: str | None=None,
+    name_hex: str | None=None,
     is_others: bool=False,
 ):
     accent = _rgb(accent_hex)
@@ -1024,11 +1025,12 @@ def _draw_entity_card(
     bar_track = _rgb("#E2E8F0")
     shadow_color = _rgb("#E2E8F0")
 
-    name_color_hex = title_hex or accent_hex
+    accent_text_hex = title_hex or accent_hex
+    name_color_hex = name_hex or (accent_text_hex if not is_others else "#334155")
     amt_color_hex = "#0F172A" if not is_others else "#1E293B"
     badge_bg = _rgb("#F1F5F9") if is_others else soft_bg
     badge_border = _rgb("#94A3B8") if is_others else accent
-    badge_text_hex = "#475569" if is_others else name_color_hex
+    badge_text_hex = "#475569" if is_others else accent_text_hex
 
     # Subtle drop shadow + card background & border
     shadow_rect = pymupdf.Rect(rect.x0 + 1.2, rect.y0 + 1.5, rect.x1 + 1.2, rect.y1 + 1.5)
@@ -1076,7 +1078,7 @@ def _draw_entity_card(
         name_str,
         fontsize=7.5 if is_compact else 7.8,
         fontfamily=fonts.pick(name_str, bold=True),
-        color_hex=name_color_hex if not is_others else "#334155",
+        color_hex=name_color_hex,
         align="left",
         bold=True,
     )
@@ -1164,7 +1166,7 @@ def _draw_entity_card(
         f"{item['share']:.1f}%",
         fontsize=6.5 if is_compact else 6.8,
         fontfamily=fonts.bold_name,
-        color_hex=name_color_hex,
+        color_hex=accent_text_hex,
         align="right",
         bold=True,
     )
@@ -1712,7 +1714,10 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         for idx, item in enumerate(pur["top5"]):
             y0 = start_y + idx * (sup_card_h + sup_card_gap)
             rect = pymupdf.Rect(left_x0, y0, left_x1, y0 + sup_card_h)
-            _draw_entity_card(page, fonts, rect, item, blue_hex, blue_soft, blue_border, title_hex=blue_title_hex)
+            _draw_entity_card(
+                page, fonts, rect, item, blue_hex, blue_soft, blue_border,
+                title_hex=blue_title_hex, name_hex="#000000",
+            )
             pur_ys.append(y0 + sup_card_h / 2)
 
         cur_y = start_y + len(pur["top5"]) * (sup_card_h + sup_card_gap)
@@ -1730,7 +1735,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
             }
             _draw_entity_card(
                 page, fonts, orect, other_sup_item, blue_hex, blue_soft, blue_border,
-                title_hex=blue_title_hex, is_others=True,
+                title_hex=blue_title_hex, name_hex="#000000", is_others=True,
             )
             pur_ys.append(cur_y + sup_others_h / 2)
             cur_y += sup_others_h + 8
@@ -1836,7 +1841,10 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
         for idx, item in enumerate(sal["top5"]):
             y0 = start_y + idx * (cus_card_h + cus_card_gap)
             rect = pymupdf.Rect(right_x0, y0, right_x1, y0 + cus_card_h)
-            _draw_entity_card(page, fonts, rect, item, green_hex, green_soft, green_border, title_hex=green_title_hex)
+            _draw_entity_card(
+                page, fonts, rect, item, green_hex, green_soft, green_border,
+                title_hex=green_title_hex, name_hex="#000000",
+            )
             sal_ys.append(y0 + cus_card_h / 2)
 
         if sal["others_count"] > 0:
@@ -1853,7 +1861,7 @@ def generate_flowchart_pdf(summary: dict) -> BytesIO:
             }
             _draw_entity_card(
                 page, fonts, orect, other_cus_item, green_hex, green_soft, green_border,
-                title_hex=green_title_hex, is_others=True,
+                title_hex=green_title_hex, name_hex="#000000", is_others=True,
             )
             sal_ys.append(oy0 + cus_others_h / 2)
 
