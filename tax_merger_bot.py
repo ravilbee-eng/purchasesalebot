@@ -884,15 +884,15 @@ def process_and_merge_files(
                 # mo_expr = f'IF(AND(ISTEXT(B{excel_row}),LEN(TRIM(B{excel_row}))=10),MID(TRIM(B{excel_row}),4,2),MONTH(B{excel_row}))+0'
                 # ws.cell(row=excel_row, column=18, value=f'=IFERROR({yr_expr},{yr_fallback})').font = data_font
                 # ws.cell(row=excel_row, column=19, value=f'=IFERROR({mo_expr},{mo_fallback})').font = data_font
-                ws.cell(row=excel_row, column=18, value=f'={yr_fallback}').font = data_font
-                ws.cell(row=excel_row, column=19, value=f'={mo_fallback}').font = data_font
+                ws.cell(row=excel_row, column=18, value=f'{yr_fallback}').font = data_font
+                ws.cell(row=excel_row, column=19, value=f'{mo_fallback}').font = data_font
                 ws.cell(row=excel_row, column=20, value=f'=SUM(H{excel_row},I{excel_row})').font = data_font
 
             elif is_sale:
                 # yr_expr = f'IF(ISNUMBER(B{excel_row}),YEAR(B{excel_row}),IF(AND(ISTEXT(B{excel_row}),OR(MID(TRIM(B{excel_row}),5,1)="-",MID(TRIM(B{excel_row}),5,1)="/")),LEFT(TRIM(B{excel_row}),4),RIGHT(TRIM(B{excel_row}),4)))+0'
                 # mo_expr = f'IF(AND(ISTEXT(B{excel_row}),LEN(TRIM(B{excel_row}))=10),MID(TRIM(B{excel_row}),4,2),MONTH(B{excel_row}))+0'
-                ws.cell(row=excel_row, column=24, value=f'={yr_fallback}').font = data_font
-                ws.cell(row=excel_row, column=25, value=f'={mo_fallback}').font = data_font
+                ws.cell(row=excel_row, column=24, value=f'{yr_fallback}').font = data_font
+                ws.cell(row=excel_row, column=25, value=f'{mo_fallback}').font = data_font
                 ws.cell(row=excel_row, column=26, value=f'=SUM(I{excel_row},J{excel_row})').font = data_font
 
         last_data_row = start_row + len(combined_df) - 1
