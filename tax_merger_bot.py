@@ -155,6 +155,23 @@ def _save_access_store(store: dict) -> None:
         raise
 
 
+FEATURE_PERMISSIONS: tuple[tuple[str, str, str], ...] = (
+    ("merge", "🚀 Merge Excel", "Combine queued Excel files into Merged_Tax_Report.xlsx (/merge)"),
+    ("flowchart", "📊 Flowchart PDF", "Generate Purchase & Sale Flowchart PDF (/flowchart)"),
+    ("buffer", "🔴 Buffer List", "Upload Buffer/Fake list & highlight/configure Top N suppliers"),
+    ("summary", "📑 Summary Tabs", "Include Summary_Purchase & Summary_Sale pivot tabs in Merge"),
+)
+DEFAULT_USER_PERMISSIONS: dict[str, bool] = {key: True for key, _, _ in FEATURE_PERMISSIONS}
+FEATURE_LABELS: dict[str, str] = {key: label for key, label, _ in FEATURE_PERMISSIONS}
+
+
+def _normalize_permissions(raw_perms: dict | None) -> dict[str, bool]:
+    """Normalize a permission mapping, defaulting missing keys to True for backward compatibility."""
+    if not isinstance(raw_perms, dict):
+        return dict(DEFAULT_USER_PERMISSIONS)
+    return {key: bool(raw_perms.get(key, True)) for key, _, _ in FEATURE_PERMISSIONS}
+
+
 def is_admin(user_id: int | None) -> bool:
     return user_id is not None and user_id in ADMIN_USER_IDS
 
@@ -167,6 +184,99 @@ def is_authorized_user(user_id: int | None) -> bool:
     with _ACCESS_LOCK:
         store = _load_access_store()
         return str(user_id) in store["approved"]
+
+
+def get_user_permissions(user_id: int | None) -> dict[str, bool]:
+    if user_id is None:
+        return {key: False for key, _, _ in FEATURE_PERMISSIONS}
+    if user_id in ADMIN_USER_IDS or user_id in ALLOWED_ENV_USER_IDS:
+        return dict(DEFAULT_USER_PERMISSIONS)
+    with _ACCESS_LOCK:
+        store = _load_access_store()
+        entry = store["approved"].get(str(user_id))
+        if not entry:
+            return {key: False for key, _, _ in FEATURE_PERMISSIONS}
+        return _normalize_permissions(entry.get("permissions"))
+
+
+def has_permission(user_id: int | None, feature: str) -> bool:
+    if feature not in DEFAULT_USER_PERMISSIONS:
+        return is_authorized_user(user_id)
+    return bool(get_user_permissions(user_id).get(feature, False))
+
+
+def get_approved_user_entry(user_id: int) -> dict | None:
+    with _ACCESS_LOCK:
+        store = _load_access_store()
+        entry = store["approved"].get(str(user_id))
+        if not entry:
+            return None
+        result = dict(entry)
+        result["permissions"] = _normalize_permissions(entry.get("permissions"))
+        return result
+
+
+def set_user_permission(
+    user_id: int, feature: str, enabled: bool, admin_id: int
+) -> dict | None:
+    if feature not in DEFAULT_USER_PERMISSIONS:
+        return None
+    now_str = datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    key = str(user_id)
+    with _ACCESS_LOCK:
+        store = _load_access_store()
+        entry = store["approved"].get(key)
+        if not entry:
+            return None
+        perms = _normalize_permissions(entry.get("permissions"))
+        perms[feature] = bool(enabled)
+        entry["permissions"] = perms
+        entry["permissions_updated_at"] = now_str
+        entry["permissions_updated_by"] = admin_id
+        store["approved"][key] = entry
+        _save_access_store(store)
+        return dict(entry)
+
+
+def toggle_user_permission(
+    user_id: int, feature: str, admin_id: int
+) -> tuple[dict | None, bool]:
+    if feature not in DEFAULT_USER_PERMISSIONS:
+        return None, False
+    now_str = datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    key = str(user_id)
+    with _ACCESS_LOCK:
+        store = _load_access_store()
+        entry = store["approved"].get(key)
+        if not entry:
+            return None, False
+        perms = _normalize_permissions(entry.get("permissions"))
+        new_val = not perms.get(feature, True)
+        perms[feature] = new_val
+        entry["permissions"] = perms
+        entry["permissions_updated_at"] = now_str
+        entry["permissions_updated_by"] = admin_id
+        store["approved"][key] = entry
+        _save_access_store(store)
+        return dict(entry), new_val
+
+
+def set_all_user_permissions(
+    user_id: int, enabled: bool, admin_id: int
+) -> dict | None:
+    now_str = datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    key = str(user_id)
+    with _ACCESS_LOCK:
+        store = _load_access_store()
+        entry = store["approved"].get(key)
+        if not entry:
+            return None
+        entry["permissions"] = {key_name: bool(enabled) for key_name, _, _ in FEATURE_PERMISSIONS}
+        entry["permissions_updated_at"] = now_str
+        entry["permissions_updated_by"] = admin_id
+        store["approved"][key] = entry
+        _save_access_store(store)
+        return dict(entry)
 
 
 def get_user_access_status(user_id: int) -> str:
@@ -230,6 +340,7 @@ def approve_user(user_id: int, admin_id: int) -> dict:
             "full_name": existing.get("full_name", f"User {user_id}"),
             "approved_at": now_str,
             "approved_by": admin_id,
+            "permissions": _normalize_permissions(existing.get("permissions")),
         }
         store["approved"][key] = entry
         _save_access_store(store)
@@ -948,28 +1059,39 @@ def cleanup_user_session(context: ContextTypes.DEFAULT_TYPE):
 
 def get_action_keyboard(
     include_summary: bool,
-    has_fake_list: bool=False,
-    sup_top_n: int=5,
+    has_fake_list: bool = False,
+    sup_top_n: int = 5,
+    permissions: dict[str, bool] | None = None,
 ) -> InlineKeyboardMarkup:
+    perms = _normalize_permissions(permissions)
+    allow_merge = perms["merge"]
+    allow_flowchart = perms["flowchart"]
+    allow_buffer = perms["buffer"]
+    allow_summary = perms["summary"]
+
     summary_label = "✅Sum Tabs: ON" if include_summary else "❌Sum Tabs: OFF"
     fake_label = "🔴Buffer: Added" if has_fake_list else "⚪Buffer: Not Added"
-    keyboard = [
-        [InlineKeyboardButton("🚀 Merge & Export Workbook", callback_data="merge_now")],
-        [InlineKeyboardButton("📊 Generate Flowchart PDF", callback_data="export_flowchart")],
-    ]
-    if has_fake_list:
+    keyboard = []
+    if allow_merge:
+        keyboard.append([InlineKeyboardButton("🚀 Merge & Export Workbook", callback_data="merge_now")])
+    if allow_flowchart:
+        keyboard.append([InlineKeyboardButton("📊 Generate Flowchart PDF", callback_data="export_flowchart")])
+    if has_fake_list and allow_buffer and allow_flowchart:
         keyboard.append([
             InlineKeyboardButton("✅ Top 3 'Sup'" if sup_top_n == 3 else "Top 3 'Sup'", callback_data="set_top_3"),
             InlineKeyboardButton("✅ Top 5 'Sup'" if sup_top_n == 5 else "Top 5 'Sup'", callback_data="set_top_5"),
             InlineKeyboardButton("✅ Top 7 'Sup'" if sup_top_n == 7 else "Top 7 'Sup'", callback_data="set_top_7"),
         ])
-    keyboard.extend([
-        [
-            InlineKeyboardButton(summary_label, callback_data="toggle_summary"),
-            InlineKeyboardButton(fake_label, callback_data="clear_fake_list"),
-        ],
-        [InlineKeyboardButton("🗑️ Clear Queue", callback_data="clear_queue")],
-    ])
+
+    toggle_row = []
+    if allow_merge and allow_summary:
+        toggle_row.append(InlineKeyboardButton(summary_label, callback_data="toggle_summary"))
+    if allow_buffer:
+        toggle_row.append(InlineKeyboardButton(fake_label, callback_data="clear_fake_list"))
+    if toggle_row:
+        keyboard.append(toggle_row)
+
+    keyboard.append([InlineKeyboardButton("🗑️ Clear Queue", callback_data="clear_queue")])
     return InlineKeyboardMarkup(keyboard)
 
 
@@ -981,11 +1103,72 @@ def _build_access_keyboard(user_id: int, status: str) -> InlineKeyboardMarkup:
         ]])
     if status == "approved":
         return InlineKeyboardMarkup([[
+            InlineKeyboardButton("⚙️ Permissions", callback_data=f"access_perms:{user_id}"),
             InlineKeyboardButton("🚫 Revoke Access", callback_data=f"access_revoke:{user_id}"),
         ]])
     return InlineKeyboardMarkup([[
         InlineKeyboardButton("✅ Approve", callback_data=f"access_approve:{user_id}"),
     ]])
+
+
+def _format_permissions_summary(perms: dict[str, bool]) -> str:
+    norm = _normalize_permissions(perms)
+    short_names = {
+        "merge": "Merge",
+        "flowchart": "Flowchart",
+        "buffer": "Buffer",
+        "summary": "Summary",
+    }
+    return " | ".join(
+        f"{short_names.get(key, key)} {'✅' if norm.get(key, True) else '❌'}"
+        for key, _, _ in FEATURE_PERMISSIONS
+    )
+
+
+def _build_permissions_keyboard(user_id: int, perms: dict[str, bool]) -> InlineKeyboardMarkup:
+    norm = _normalize_permissions(perms)
+    rows: list[list[InlineKeyboardButton]] = []
+    for key, label, _ in FEATURE_PERMISSIONS:
+        icon = "✅" if norm.get(key, True) else "❌"
+        rows.append([
+            InlineKeyboardButton(
+                f"{icon} {label}",
+                callback_data=f"access_toggle:{user_id}:{key}",
+            )
+        ])
+    rows.append([
+        InlineKeyboardButton("✅ Enable All", callback_data=f"access_all:{user_id}:1"),
+        InlineKeyboardButton("❌ Disable All", callback_data=f"access_all:{user_id}:0"),
+    ])
+    rows.append([
+        InlineKeyboardButton("⬅️ User Card", callback_data=f"access_card:{user_id}"),
+        InlineKeyboardButton("👥 All Users", callback_data="access_users:0"),
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
+def _format_permissions_card_html(
+    user_id: int, entry: dict, actor_line: str = ""
+) -> str:
+    perms = _normalize_permissions(entry.get("permissions"))
+    safe_name = html_lib.escape(entry.get("full_name") or f"User {user_id}")
+    uname = entry.get("username", "")
+    uname_display = f"@{html_lib.escape(uname)}" if uname else "—"
+    lines = [
+        "⚙️ <b>User Feature Permissions</b>",
+        "",
+        f"• <b>Name:</b> {safe_name}",
+        f"• <b>Username:</b> {uname_display}",
+        f"• <b>User ID:</b> <code>{user_id}</code>",
+    ]
+    if actor_line:
+        lines.append(actor_line)
+    lines.append("")
+    lines.append("<b>Tap a feature below to toggle:</b>")
+    for key, label, desc in FEATURE_PERMISSIONS:
+        status_txt = "✅ Enabled" if perms.get(key, True) else "❌ Disabled"
+        lines.append(f"• <b>{html_lib.escape(label)}:</b> {status_txt}\n  <i>{html_lib.escape(desc)}</i>")
+    return "\n".join(lines)
 
 
 def _format_user_card_html(
@@ -1012,15 +1195,24 @@ def _format_user_card_html(
     return "\n".join(lines)
 
 
-async def _require_authorized(update: Update) -> bool:
+async def _require_authorized(update: Update, feature: str | None = None) -> bool:
     user = update.effective_user
-    if user and is_authorized_user(user.id):
-        return True
-    if update.message:
-        await update.message.reply_text(
-            "🔒 You are not authorized to use this bot. Send /start to request access."
-        )
-    return False
+    if not user or not is_authorized_user(user.id):
+        if update.message:
+            await update.message.reply_text(
+                "🔒 You are not authorized to use this bot. Send /start to request access."
+            )
+        return False
+    if feature and not has_permission(user.id, feature):
+        feat_label = FEATURE_LABELS.get(feature, feature)
+        if update.message:
+            await update.message.reply_text(
+                f"⛔ You do not have permission to use *{feat_label}*.\n"
+                "Please contact the administrator.",
+                parse_mode="Markdown",
+            )
+        return False
+    return True
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1094,21 +1286,31 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    get_user_session(context)
+    session = get_user_session(context)
+    session["user_id"] = user.id
+    perms = get_user_permissions(user.id)
+    cmd_lines = []
+    if perms["merge"]:
+        cmd_lines.append("• /merge — Combine all queued files into `Merged_Tax_Report.xlsx`")
+    if perms["flowchart"]:
+        cmd_lines.append("• /flowchart — Generate Purchase & Sale Flowchart PDF")
+    cmd_lines.extend([
+        "• /list — View currently queued files",
+        "• /clear — Clear all queued files",
+    ])
     welcome_text = (
         "📊 *PURCHASE & SALE Excel Merger Bot*\n\n"
         "Send me your monthly *PURCHASE* and *SALE* Excel files (`.xlsx`, `.xls`, `.xlsm`) "
         "or `.zip` archive containing multiple Excel files.\n\n"
-        "*Commands:*\n"
-        "• /merge — Combine all queued files into `Merged_Tax_Report.xlsx`\n"
-        "• /flowchart — Generate Purchase & Sale Flowchart PDF\n"
-        "• /list — View currently queued files\n"
-        "• /clear — Clear all queued files"
+        "*Commands:*\n" + "\n".join(cmd_lines)
     )
-    if is_admin(user.id):
+    if not is_admin(user.id):
+        welcome_text += f"\n\n*Enabled Features:*\n{_format_permissions_summary(perms)}"
+    else:
         welcome_text += (
             "\n\n*Admin Commands:*\n"
             "• /users — View approved & pending users\n"
+            "• /perm `<user_id>` — Manage feature permissions\n"
             "• /approve `<user_id>` — Approve a User ID\n"
             "• /revoke `<user_id>` — Revoke a User ID"
         )
@@ -1116,7 +1318,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def _send_batch_summary(
-    chat_id: int, context: ContextTypes.DEFAULT_TYPE, delay: float=2.0
+    chat_id: int, context: ContextTypes.DEFAULT_TYPE, delay: float = 2.0, user_id: int | None = None
 ):
     """Waits until uploads pause, then sends a single summary reply."""
     try:
@@ -1125,6 +1327,8 @@ async def _send_batch_summary(
         return
 
     session = get_user_session(context)
+    effective_user_id = user_id or session.get("user_id") or chat_id
+    perms = get_user_permissions(effective_user_id)
     batch = session["pending_batch"]
     added = batch["added"]
     skipped = batch["skipped"]
@@ -1165,6 +1369,7 @@ async def _send_batch_summary(
                 session["include_summary"],
                 has_fake_list=bool(session.get("fake_list")),
                 sup_top_n=session.get("sup_top_n", 5),
+                permissions=perms,
             ),
         )
     else:
@@ -1176,14 +1381,14 @@ async def _send_batch_summary(
 
 
 def _schedule_batch_reply(
-    chat_id: int, context: ContextTypes.DEFAULT_TYPE, delay: float=2.0
+    chat_id: int, context: ContextTypes.DEFAULT_TYPE, delay: float = 2.0, user_id: int | None = None
 ):
     session = get_user_session(context)
     old_task = session.get("pending_task")
     if old_task and not old_task.done():
         old_task.cancel()
     session["pending_task"] = asyncio.create_task(
-        _send_batch_summary(chat_id, context, delay=delay)
+        _send_batch_summary(chat_id, context, delay=delay, user_id=user_id)
     )
 
 
@@ -1191,15 +1396,32 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await _require_authorized(update):
         return
     session = get_user_session(context)
+    user = update.effective_user
+    session["user_id"] = user.id
+    perms = get_user_permissions(user.id)
     chat_id = update.effective_chat.id
     doc = update.message.document
     file_name = doc.file_name or "unknown"
     safe_name = file_name.replace("`", "'")
     lower_name = file_name.lower()
 
+    if not perms["merge"] and not perms["flowchart"]:
+        await update.message.reply_text(
+            "⛔ No export features (Merge or Flowchart) are currently enabled for your account.\n"
+            "Please contact the administrator."
+        )
+        return
+
     # --- Detect Buffer/Fake list upload (filename contains "fake" or "buffer") ---
     is_fake_upload = any(kw in lower_name for kw in ("fake", "buffer", "buffers")) and lower_name.endswith(EXCEL_EXTENSIONS)
     if is_fake_upload:
+        if not perms["buffer"]:
+            await update.message.reply_text(
+                f"⛔ You do not have permission to upload or use *🔴 Buffer List* (`{safe_name}`).\n"
+                "Please contact the administrator.",
+                parse_mode="Markdown",
+            )
+            return
         tg_file = await doc.get_file()
         fake_path = os.path.join(session["temp_dir"], f"fake_list_{file_name}")
         await tg_file.download_to_drive(fake_path)
@@ -1216,6 +1438,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 session["include_summary"],
                 has_fake_list=has_fake,
                 sup_top_n=session.get("sup_top_n", 5),
+                permissions=perms,
             ),
         )
         return
@@ -1231,7 +1454,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
             session["pending_batch"]["errors"].append(
                 f"`{safe_name}` is corrupted or not a valid ZIP archive."
             )
-            _schedule_batch_reply(chat_id, context)
+            _schedule_batch_reply(chat_id, context, user_id=user.id)
             return
         finally:
             if os.path.exists(zip_path):
@@ -1245,20 +1468,20 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
             session["pending_batch"]["added"].extend(added)
             session["pending_batch"]["skipped"].extend(skipped)
 
-        _schedule_batch_reply(chat_id, context)
+        _schedule_batch_reply(chat_id, context, user_id=user.id)
         return
 
     if not lower_name.endswith(EXCEL_EXTENSIONS):
         session["pending_batch"]["errors"].append(
             f"`{safe_name}` is not supported (use `.xlsx`, `.xls`, `.xlsm`, or `.zip`)."
         )
-        _schedule_batch_reply(chat_id, context)
+        _schedule_batch_reply(chat_id, context, user_id=user.id)
         return
 
     existing_names = {item["name"] for item in session["files"]}
     if file_name in existing_names:
         session["pending_batch"]["skipped"].append(file_name)
-        _schedule_batch_reply(chat_id, context)
+        _schedule_batch_reply(chat_id, context, user_id=user.id)
         return
 
     tg_file = await doc.get_file()
@@ -1267,13 +1490,16 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     session["files"].append({"name": file_name, "path": local_path})
     session["pending_batch"]["added"].append(file_name)
-    _schedule_batch_reply(chat_id, context)
+    _schedule_batch_reply(chat_id, context, user_id=user.id)
 
 
 async def list_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await _require_authorized(update):
         return
+    user = update.effective_user
     session = get_user_session(context)
+    session["user_id"] = user.id
+    perms = get_user_permissions(user.id)
     files = session["files"]
     if not files:
         await update.message.reply_text("📭 Your queue is currently empty. Send Excel or ZIP files to begin.")
@@ -1287,6 +1513,7 @@ async def list_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             session["include_summary"],
             has_fake_list=bool(session.get("fake_list")),
             sup_top_n=session.get("sup_top_n", 5),
+            permissions=perms,
         ),
     )
 
@@ -1298,8 +1525,16 @@ async def clear_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("🗑️ All queued files cleared.")
 
 
-async def execute_merge(chat_id: int, context: ContextTypes.DEFAULT_TYPE, status_msg):
+async def execute_merge(
+    chat_id: int, context: ContextTypes.DEFAULT_TYPE, status_msg, user_id: int | None = None
+):
     session = get_user_session(context)
+    effective_user_id = user_id or session.get("user_id") or chat_id
+    perms = get_user_permissions(effective_user_id)
+    if not perms.get("merge", False):
+        await status_msg.edit_text("⛔ You do not have permission to use 🚀 Merge Excel.")
+        return
+
     files = session["files"]
 
     if not files:
@@ -1310,8 +1545,8 @@ async def execute_merge(chat_id: int, context: ContextTypes.DEFAULT_TYPE, status
 
     try:
         file_paths = [f["path"] for f in files]
-        include_summary = session["include_summary"]
-        fake_list = session.get("fake_list") or []
+        include_summary = bool(session["include_summary"] and perms.get("summary", False))
+        fake_list = (session.get("fake_list") or []) if perms.get("buffer", False) else []
 
         output_stream, processed_count, tab_count, company_title = await asyncio.to_thread(
             process_and_merge_files, file_paths, include_summary, fake_list, True
@@ -1340,6 +1575,7 @@ async def execute_merge(chat_id: int, context: ContextTypes.DEFAULT_TYPE, status
                 session["include_summary"],
                 has_fake_list=bool(session.get("fake_list")),
                 sup_top_n=session.get("sup_top_n", 5),
+                permissions=perms,
             ),
         )
 
@@ -1349,14 +1585,22 @@ async def execute_merge(chat_id: int, context: ContextTypes.DEFAULT_TYPE, status
 
 
 async def merge_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await _require_authorized(update):
+    if not await _require_authorized(update, feature="merge"):
         return
     status_msg = await update.message.reply_text("⏳ Preparing merge...")
-    await execute_merge(update.effective_chat.id, context, status_msg)
+    await execute_merge(update.effective_chat.id, context, status_msg, user_id=update.effective_user.id)
 
 
-async def execute_flowchart(chat_id: int, context: ContextTypes.DEFAULT_TYPE, status_msg):
+async def execute_flowchart(
+    chat_id: int, context: ContextTypes.DEFAULT_TYPE, status_msg, user_id: int | None = None
+):
     session = get_user_session(context)
+    effective_user_id = user_id or session.get("user_id") or chat_id
+    perms = get_user_permissions(effective_user_id)
+    if not perms.get("flowchart", False):
+        await status_msg.edit_text("⛔ You do not have permission to use 📊 Flowchart PDF.")
+        return
+
     files = session["files"]
 
     if not files:
@@ -1367,7 +1611,7 @@ async def execute_flowchart(chat_id: int, context: ContextTypes.DEFAULT_TYPE, st
 
     try:
         file_paths = [f["path"] for f in files]
-        fake_list = session.get("fake_list") or []
+        fake_list = (session.get("fake_list") or []) if perms.get("buffer", False) else []
         sup_top_n = session.get("sup_top_n", 5) if fake_list else 5
         pdf_stream, summary, processed_count = await asyncio.to_thread(
             build_flowchart_pdf_from_files, file_paths, fake_list, sup_top_n
@@ -1421,6 +1665,7 @@ async def execute_flowchart(chat_id: int, context: ContextTypes.DEFAULT_TYPE, st
                 session["include_summary"],
                 has_fake_list=bool(session.get("fake_list")),
                 sup_top_n=session.get("sup_top_n", 5),
+                permissions=perms,
             ),
         )
 
@@ -1430,25 +1675,20 @@ async def execute_flowchart(chat_id: int, context: ContextTypes.DEFAULT_TYPE, st
 
 
 async def flowchart_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not await _require_authorized(update):
+    if not await _require_authorized(update, feature="flowchart"):
         return
     status_msg = await update.message.reply_text("⏳ Preparing Flowchart PDF...")
-    await execute_flowchart(update.effective_chat.id, context, status_msg)
+    await execute_flowchart(update.effective_chat.id, context, status_msg, user_id=update.effective_user.id)
 
 
-async def users_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    if not user or not is_admin(user.id):
-        await update.message.reply_text("⛔ Admin only command.")
-        return
-
+def _build_users_manager_content() -> tuple[str, InlineKeyboardMarkup | None]:
     with _ACCESS_LOCK:
         store = _load_access_store()
 
     approved = store["approved"]
     pending = store["pending"]
     lines = [
-        f"👥 <b>Bot Access Manager</b>",
+        "👥 <b>Bot Access Manager</b>",
         f"• <b>Admins:</b> {', '.join(f'<code>{a}</code>' for a in sorted(ADMIN_USER_IDS)) or '—'}",
         f"• <b>Store:</b> <code>{html_lib.escape(str(APPROVED_USERS_FILE))}</code>",
         "",
@@ -1458,10 +1698,14 @@ async def users_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if approved:
         for uid_str, info in approved.items():
             uname = f"@{html_lib.escape(info['username'])}" if info.get("username") else "—"
-            fname = html_lib.escape(info.get("full_name") or f"User {uid_str}")
-            lines.append(f"  ✅ {fname} ({uname}) — <code>{uid_str}</code>")
+            raw_name = info.get("full_name") or f"User {uid_str}"
+            fname = html_lib.escape(raw_name)
+            perms_summary = html_lib.escape(_format_permissions_summary(info.get("permissions")))
+            lines.append(f"  ✅ {fname} ({uname}) — <code>{uid_str}</code>\n     <i>{perms_summary}</i>")
+            short_label = raw_name[:14]
             buttons.append([
-                InlineKeyboardButton(f"🚫 Revoke {info.get('full_name') or uid_str}", callback_data=f"access_revoke:{uid_str}")
+                InlineKeyboardButton(f"⚙️ {short_label}", callback_data=f"access_perms:{uid_str}"),
+                InlineKeyboardButton(f"🚫 Revoke", callback_data=f"access_revoke:{uid_str}"),
             ])
     else:
         lines.append("  <i>None yet</i>")
@@ -1479,10 +1723,83 @@ async def users_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         lines.append("  <i>None</i>")
 
+    return "\n".join(lines), (InlineKeyboardMarkup(buttons) if buttons else None)
+
+
+async def users_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not user or not is_admin(user.id):
+        await update.message.reply_text("⛔ Admin only command.")
+        return
+
+    text_html, markup = _build_users_manager_content()
     await update.message.reply_text(
-        "\n".join(lines),
+        text_html,
         parse_mode="HTML",
-        reply_markup=InlineKeyboardMarkup(buttons) if buttons else None,
+        reply_markup=markup,
+    )
+
+
+async def perm_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not user or not is_admin(user.id):
+        await update.message.reply_text("⛔ Admin only command.")
+        return
+    if not context.args:
+        feat_keys = ", ".join(key for key, _, _ in FEATURE_PERMISSIONS)
+        await update.message.reply_text(
+            f"Usage:\n• /perm <user_id>\n• /perm <user_id> <{feat_keys}> <on|off>"
+        )
+        return
+    try:
+        target_id = int(context.args[0])
+    except ValueError:
+        await update.message.reply_text("❌ Invalid numeric User ID.")
+        return
+
+    if is_admin(target_id) or target_id in ALLOWED_ENV_USER_IDS:
+        await update.message.reply_text(
+            "ℹ️ Admins and ALLOWED_USER_IDS always have all features enabled."
+        )
+        return
+
+    if len(context.args) >= 3:
+        feat = context.args[1].strip().lower()
+        state_str = context.args[2].strip().lower()
+        if feat not in DEFAULT_USER_PERMISSIONS:
+            valid = ", ".join(DEFAULT_USER_PERMISSIONS.keys())
+            await update.message.reply_text(f"❌ Unknown feature `{feat}`. Valid: {valid}")
+            return
+        if state_str not in ("on", "true", "1", "yes", "enable", "off", "false", "0", "no", "disable"):
+            await update.message.reply_text("❌ State must be `on` or `off`.")
+            return
+        enabled = state_str in ("on", "true", "1", "yes", "enable")
+        entry = set_user_permission(target_id, feat, enabled, user.id)
+        if not entry:
+            await update.message.reply_text("⚠️ User ID is not in approved users list. Approve them first.")
+            return
+        actor_name = html_lib.escape(_user_meta(user)["full_name"])
+        card_html = _format_permissions_card_html(
+            target_id,
+            entry,
+            actor_line=f"• <b>Updated by:</b> {actor_name} (<code>{user.id}</code>)",
+        )
+        await update.message.reply_text(
+            card_html,
+            parse_mode="HTML",
+            reply_markup=_build_permissions_keyboard(target_id, entry["permissions"]),
+        )
+        return
+
+    entry = get_approved_user_entry(target_id)
+    if not entry:
+        await update.message.reply_text("⚠️ User ID is not in approved users list. Use /approve first.")
+        return
+    card_html = _format_permissions_card_html(target_id, entry)
+    await update.message.reply_text(
+        card_html,
+        parse_mode="HTML",
+        reply_markup=_build_permissions_keyboard(target_id, entry["permissions"]),
     )
 
 
@@ -1504,6 +1821,7 @@ async def approve_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         f"✅ Approved User ID <code>{target_id}</code> ({html_lib.escape(entry.get('full_name', ''))}).",
         parse_mode="HTML",
+        reply_markup=_build_access_keyboard(target_id, "approved"),
     )
     try:
         await context.bot.send_message(
@@ -1552,7 +1870,21 @@ async def _handle_access_callback(query, context: ContextTypes.DEFAULT_TYPE):
         await query.answer("⛔ Admin only.", show_alert=True)
         return
 
-    action, _, raw_id = query.data.partition(":")
+    parts = query.data.split(":")
+    action = parts[0]
+    raw_id = parts[1] if len(parts) > 1 else ""
+    extra = parts[2] if len(parts) > 2 else ""
+
+    if action == "access_users":
+        text_html, markup = _build_users_manager_content()
+        await query.edit_message_text(
+            text_html,
+            parse_mode="HTML",
+            reply_markup=markup,
+        )
+        await query.answer()
+        return
+
     try:
         target_id = int(raw_id)
     except ValueError:
@@ -1644,6 +1976,76 @@ async def _handle_access_callback(query, context: ContextTypes.DEFAULT_TYPE):
         except Exception as exc:
             logger.info("Could not notify revoked user %s: %s", target_id, exc)
 
+    elif action == "access_perms":
+        entry = get_approved_user_entry(target_id)
+        if not entry:
+            await query.answer("⚠️ User is no longer approved.", show_alert=True)
+            return
+        card_html = _format_permissions_card_html(target_id, entry)
+        await query.edit_message_text(
+            card_html,
+            parse_mode="HTML",
+            reply_markup=_build_permissions_keyboard(target_id, entry["permissions"]),
+        )
+        await query.answer()
+
+    elif action == "access_toggle":
+        entry, new_val = toggle_user_permission(target_id, extra, actor.id)
+        if not entry:
+            await query.answer("⚠️ Invalid feature or user not approved.", show_alert=True)
+            return
+        card_html = _format_permissions_card_html(
+            target_id,
+            entry,
+            actor_line=f"• <b>Updated by:</b> {actor_name} (<code>{actor.id}</code>)",
+        )
+        await query.edit_message_text(
+            card_html,
+            parse_mode="HTML",
+            reply_markup=_build_permissions_keyboard(target_id, entry["permissions"]),
+        )
+        feat_label = FEATURE_LABELS.get(extra, extra)
+        await query.answer(f"{'✅ Enabled' if new_val else '❌ Disabled'} {feat_label}")
+
+    elif action == "access_all":
+        enabled = extra == "1"
+        entry = set_all_user_permissions(target_id, enabled, actor.id)
+        if not entry:
+            await query.answer("⚠️ User is no longer approved.", show_alert=True)
+            return
+        card_html = _format_permissions_card_html(
+            target_id,
+            entry,
+            actor_line=f"• <b>Updated by:</b> {actor_name} (<code>{actor.id}</code>)",
+        )
+        await query.edit_message_text(
+            card_html,
+            parse_mode="HTML",
+            reply_markup=_build_permissions_keyboard(target_id, entry["permissions"]),
+        )
+        await query.answer("✅ All enabled" if enabled else "❌ All disabled")
+
+    elif action == "access_card":
+        entry = get_approved_user_entry(target_id)
+        if not entry:
+            await query.answer("⚠️ User is no longer approved.", show_alert=True)
+            return
+        updated_html = _format_user_card_html(
+            "✅ <b>Approved User</b>",
+            user_id=target_id,
+            full_name=entry.get("full_name", ""),
+            username=entry.get("username", ""),
+            timestamp_label="Approved at",
+            timestamp_val=entry.get("approved_at", "—"),
+            actor_line=f"• <b>Features:</b> {html_lib.escape(_format_permissions_summary(entry.get('permissions')))}",
+        )
+        await query.edit_message_text(
+            updated_html,
+            parse_mode="HTML",
+            reply_markup=_build_access_keyboard(target_id, "approved"),
+        )
+        await query.answer()
+
 
 async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -1656,20 +2058,29 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.answer("🔒 Unauthorized. Send /start to request access.", show_alert=True)
         return
 
-    await query.answer()
     session = get_user_session(context)
+    session["user_id"] = user.id
+    perms = get_user_permissions(user.id)
 
     if query.data == "toggle_summary":
+        if not perms.get("merge", False) or not perms.get("summary", False):
+            await query.answer("⛔ You do not have permission to toggle Summary Tabs.", show_alert=True)
+            return
         session["include_summary"] = not session["include_summary"]
         await query.edit_message_reply_markup(
             reply_markup=get_action_keyboard(
                 session["include_summary"],
                 has_fake_list=bool(session.get("fake_list")),
                 sup_top_n=session.get("sup_top_n", 5),
+                permissions=perms,
             )
         )
+        await query.answer()
 
     elif query.data in ("set_top_3", "set_top_5", "set_top_7"):
+        if not perms.get("buffer", False) or not perms.get("flowchart", False):
+            await query.answer("⛔ You do not have permission for Buffer List controls.", show_alert=True)
+            return
         new_top_n = int(query.data.split("_")[-1])
         session["sup_top_n"] = new_top_n
         await query.edit_message_reply_markup(
@@ -1677,16 +2088,22 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 session["include_summary"],
                 has_fake_list=bool(session.get("fake_list")),
                 sup_top_n=new_top_n,
+                permissions=perms,
             )
         )
+        await query.answer()
 
     elif query.data == "clear_fake_list":
+        if not perms.get("buffer", False):
+            await query.answer("⛔ You do not have permission for Buffer List.", show_alert=True)
+            return
         session["fake_list"] = []
         await query.edit_message_reply_markup(
             reply_markup=get_action_keyboard(
                 session["include_summary"],
                 has_fake_list=False,
                 sup_top_n=session.get("sup_top_n", 5),
+                permissions=perms,
             )
         )
         await query.answer("⚪ Buffer list cleared.", show_alert=False)
@@ -1694,12 +2111,21 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif query.data == "clear_queue":
         cleanup_user_session(context)
         await query.edit_message_text("🗑️ All queued files cleared. Send new Excel or ZIP files anytime.")
+        await query.answer()
 
     elif query.data == "merge_now":
-        await execute_merge(query.message.chat_id, context, query.message)
+        if not perms.get("merge", False):
+            await query.answer("⛔ You do not have permission for 🚀 Merge Excel.", show_alert=True)
+            return
+        await query.answer()
+        await execute_merge(query.message.chat_id, context, query.message, user_id=user.id)
 
     elif query.data == "export_flowchart":
-        await execute_flowchart(query.message.chat_id, context, query.message)
+        if not perms.get("flowchart", False):
+            await query.answer("⛔ You do not have permission for 📊 Flowchart PDF.", show_alert=True)
+            return
+        await query.answer()
+        await execute_flowchart(query.message.chat_id, context, query.message, user_id=user.id)
 
 
 async def post_init(app: Application):
@@ -1733,6 +2159,7 @@ def main():
     app.add_handler(CommandHandler("merge", merge_command))
     app.add_handler(CommandHandler("flowchart", flowchart_command))
     app.add_handler(CommandHandler("users", users_command))
+    app.add_handler(CommandHandler("perm", perm_command))
     app.add_handler(CommandHandler("approve", approve_command))
     app.add_handler(CommandHandler("revoke", revoke_command))
     app.add_handler(MessageHandler(filters.Document.ALL, handle_document))
