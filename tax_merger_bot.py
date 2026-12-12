@@ -1304,9 +1304,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "or `.zip` archive containing multiple Excel files.\n\n"
         "*Commands:*\n" + "\n".join(cmd_lines)
     )
-    if not is_admin(user.id):
-        welcome_text += f"\n\n*Enabled Features:*\n{_format_permissions_summary(perms)}"
-    else:
+    if is_admin(user.id):
         welcome_text += (
             "\n\n*Admin Commands:*\n"
             "• /users — View approved & pending users\n"
